@@ -18,13 +18,8 @@ pub async fn delete_blob(
 ) -> Result<Response, StatusCode> {
     // Extract SHA-256 hash from filename (remove extension if present)
     let sha256 = filename
-        .split('.')
-        .next()
-        .ok_or_else(|| {
-            error!("Invalid filename format: {}", filename);
-            StatusCode::BAD_REQUEST
-        })?
-        .to_string();
+        .split_once('.')
+        .map_or(filename.as_str(), |(hash, _)| hash);
 
     // Validate SHA-256 format (64 hex characters)
     if sha256.len() != 64 || !sha256.chars().all(|c| c.is_ascii_hexdigit()) {
@@ -40,7 +35,7 @@ pub async fn delete_blob(
         .await
         .map_err(StatusCode::from)?;
     authorized
-        .bind(&state, &sha256)
+        .bind(&state, sha256)
         .await
         .map_err(StatusCode::from)?;
 
@@ -48,7 +43,7 @@ pub async fn delete_blob(
 
     // Absence in either backend is success; a backend failure is availability
     // uncertainty and must not become a 404.
-    file_storage::remove_indexed_blob(&state, &sha256, Removal::Requested, None)
+    file_storage::remove_indexed_blob(&state, sha256, Removal::Requested, None)
         .await
         .map_err(|error| {
             error!("Failed to delete blob {sha256}: {error}");

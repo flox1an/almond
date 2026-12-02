@@ -380,18 +380,13 @@ pub fn validate_chunk_upload_auth(event: &Event, sha256: &str) -> AppResult<()> 
 
 /// Extract expected SHA-256 hash from auth event x tags
 pub fn extract_sha256_from_event(event: &Event) -> Option<String> {
-    let x_tags: Vec<_> = event.tags.iter().filter(|tag| tag.kind() == "x").collect();
-
-    for x_tag in x_tags {
-        if let Some(content) = x_tag.content() {
-            // Check if content looks like a SHA-256 hash (64 hex characters)
-            if content.len() == 64 && content.chars().all(|c| c.is_ascii_hexdigit()) {
-                return Some(content.to_string());
-            }
-        }
-    }
-
-    None
+    event
+        .tags
+        .iter()
+        .filter(|tag| tag.kind() == "x")
+        .filter_map(|tag| tag.content())
+        .find(|content| content.len() == 64 && content.chars().all(|c| c.is_ascii_hexdigit()))
+        .map(str::to_string)
 }
 
 /// Check if a pubkey is authorized (in whitelist or `WoT`)

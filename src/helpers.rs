@@ -88,11 +88,7 @@ pub fn extract_content_type(headers: &HeaderMap) -> String {
 
 /// Extract content type from reqwest response headers
 pub fn extract_content_type_from_response(headers: &HeaderMap) -> String {
-    headers
-        .get(reqwest_header::CONTENT_TYPE)
-        .and_then(|v| v.to_str().ok())
-        .unwrap_or(DEFAULT_CONTENT_TYPE)
-        .to_string()
+    extract_content_type(headers)
 }
 
 /// Read the client's optional `X-Expiration` (an Almond extension, not a BUD).

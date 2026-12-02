@@ -308,7 +308,7 @@ pub async fn activity(
     Query(page): Query<Page>,
 ) -> Result<Json<Value>, AppError> {
     let entries = records(&state.storage.root.join("admin-activity")).await?;
-    let mut items: Vec<_> = entries
+    let items: Vec<_> = entries
         .iter()
         .filter(|v| v["status"] == "pending")
         .map(|intent| {
@@ -322,7 +322,6 @@ pub async fn activity(
             item
         })
         .collect();
-    items.sort_by(|a, b| a["_file"].as_str().cmp(&b["_file"].as_str()));
     let limit = page.limit.unwrap_or(50).clamp(1, 100);
     let selected: Vec<_> = items
         .into_iter()

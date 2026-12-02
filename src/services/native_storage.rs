@@ -289,24 +289,7 @@ impl NativeS3Storage {
                 if hash != sha256 {
                     continue;
                 }
-                return Ok(Some(FileMetadata {
-                    location: FileLocation::S3 {
-                        key: key.to_owned(),
-                    },
-                    extension: extension.clone(),
-                    mime_type: extension.as_deref().and_then(|ext| {
-                        mime_guess::from_ext(ext)
-                            .first()
-                            .map(|mime| mime.essence_str().to_owned())
-                    }),
-                    size: object.size().unwrap_or_default().max(0) as u64,
-                    created_at: object
-                        .last_modified()
-                        .map_or_else(now_secs, |time| time.secs().max(0) as u64),
-                    pubkey: None,
-                    expiration,
-                    origin: BlobOrigin::Upload,
-                }));
+                return Ok(Some(object_metadata(object, key, expiration, extension)));
             }
         }
         Ok(None)
@@ -425,15 +408,7 @@ impl NativeS3Storage {
                     continue;
                 };
                 if parse_object_key(key).is_some_and(|(hash, _, _)| hash == sha256) {
-                    self.client
-                        .delete_object()
-                        .bucket(&self.bucket)
-                        .key(key)
-                        .send()
-                        .await
-                        .map_err(|error| {
-                            AppError::ServiceUnavailable(format!("S3 DeleteObject failed: {error}"))
-                        })?;
+                    self.delete(key).await?;
                 }
             }
         }
@@ -458,27 +433,7 @@ impl NativeS3Storage {
                 let Some((hash, expiration, extension)) = parse_object_key(key) else {
                     continue;
                 };
-                entries.push((
-                    hash,
-                    FileMetadata {
-                        location: FileLocation::S3 {
-                            key: key.to_owned(),
-                        },
-                        extension: extension.clone(),
-                        mime_type: extension.as_deref().and_then(|ext| {
-                            mime_guess::from_ext(ext)
-                                .first()
-                                .map(|mime| mime.essence_str().to_owned())
-                        }),
-                        size: object.size().unwrap_or_default().max(0) as u64,
-                        created_at: object
-                            .last_modified()
-                            .map_or_else(now_secs, |time| time.secs().max(0) as u64),
-                        pubkey: None,
-                        expiration,
-                        origin: BlobOrigin::Upload,
-                    },
-                ));
+                entries.push((hash, object_metadata(object, key, expiration, extension)));
             }
         }
         Ok(entries)
@@ -495,6 +450,33 @@ pub fn object_key(
     let (h0, h1) = blob_name::fan_out(sha256)?;
     let filename = blob_name::name(sha256, expiration, extension)?;
     Ok(format!("{h0}/{h1}/{filename}"))
+}
+
+fn object_metadata(
+    object: &aws_sdk_s3::types::Object,
+    key: &str,
+    expiration: Option<u64>,
+    extension: Option<String>,
+) -> FileMetadata {
+    let mime_type = extension.as_deref().and_then(|ext| {
+        mime_guess::from_ext(ext)
+            .first()
+            .map(|mime| mime.essence_str().to_owned())
+    });
+    FileMetadata {
+        location: FileLocation::S3 {
+            key: key.to_owned(),
+        },
+        extension,
+        mime_type,
+        size: object.size().unwrap_or_default().max(0) as u64,
+        created_at: object
+            .last_modified()
+            .map_or_else(now_secs, |time| time.secs().max(0) as u64),
+        pubkey: None,
+        expiration,
+        origin: BlobOrigin::Upload,
+    }
 }
 
 fn hash_prefix(sha256: &str) -> AppResult<String> {
