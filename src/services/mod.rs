@@ -10,6 +10,7 @@ pub mod download;
 pub mod file_storage;
 pub mod hls;
 pub mod intake;
+pub mod inventory;
 pub mod native_storage;
 #[cfg(feature = "cashu")]
 pub mod paid_purchase;

@@ -27,7 +27,13 @@ fn is_internal_path(path: &str) -> bool {
     path.starts_with("/admin/")
         || matches!(
             path,
-            "/config" | "/metrics" | "/_metrics" | "/_wot" | "/_upstream" | "/filter-test.html"
+            "/config"
+                | "/metrics"
+                | "/_metrics"
+                | "/_wot"
+                | "/_upstream"
+                | "/filter-test.html"
+                | "/inventory-test.html"
         )
 }
 
@@ -78,7 +84,15 @@ pub async fn cors_middleware(
                 None => StatusCode::FORBIDDEN.into_response(),
             };
         }
-        return preflight_response(StatusCode::NO_CONTENT, HeaderValue::from_static("*"));
+        let mut response =
+            preflight_response(StatusCode::NO_CONTENT, HeaderValue::from_static("*"));
+        // BUD-14 support discovery: `Allow` must list the endpoint's methods.
+        if req.uri().path() == "/inventory" {
+            response
+                .headers_mut()
+                .insert(header::ALLOW, HeaderValue::from_static("GET, OPTIONS"));
+        }
+        return response;
     }
 
     if internal {

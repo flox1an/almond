@@ -14,7 +14,7 @@ protocol violation.
 **Requirement:** `Access-Control-Allow-Origin: *` on all responses.
 
 **Current behavior:** `src/middleware.rs:is_internal_path` treats `/config`,
-`/metrics`, `/_metrics`, `/_wot`, `/_upstream`, and `/filter-test.html` as
+`/metrics`, `/_metrics`, `/_wot`, `/_upstream`, and `/filter-test.html`, and `/inventory-test.html` as
 operator-private. Those responses either echo only an allowlisted origin or
 return no CORS header.
 

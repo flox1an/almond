@@ -1,0 +1,204 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Inventory test</title>
+    <style>
+      :root { --bg:#f5f1e8; --card:#fffdf7; --ink:#2b2a25; --muted:#76705f; --line:#ddd5c2; --green:#3f6b3a; --red:#a2412f; --amber:#a8741a; }
+      * { box-sizing: border-box; }
+      body { margin:0; background:var(--bg); color:var(--ink); font:16px/1.5 Georgia, "Times New Roman", serif; }
+      main { max-width:860px; margin:0 auto; padding:24px 16px 64px; }
+      nav { display:flex; gap:16px; border-bottom:1px solid var(--line); padding-bottom:8px; margin-bottom:20px; font-family:system-ui,sans-serif; font-size:.95rem; }
+      nav a { color:var(--muted); text-decoration:none; }
+      nav a.here { color:var(--green); font-weight:600; border-bottom:2px solid var(--green); }
+      h1 { font-size:1.6rem; margin:0 0 4px; }
+      h2 { font-size:1.1rem; margin:0 0 10px; }
+      p { margin:.3em 0 1em; }
+      section { background:var(--card); border:1px solid var(--line); border-radius:6px; padding:16px; margin-bottom:16px; }
+      label { display:block; font-family:system-ui,sans-serif; font-size:.85rem; color:var(--muted); margin-bottom:4px; }
+      input, textarea { width:100%; padding:7px 9px; border:1px solid var(--line); border-radius:4px; background:#fff; color:var(--ink); font:.88rem ui-monospace, Menlo, monospace; }
+      textarea { min-height:140px; resize:vertical; }
+      .row { display:flex; gap:8px; }
+      button { padding:7px 14px; border:1px solid var(--green); background:var(--green); color:#fff; border-radius:4px; font:600 .9rem system-ui,sans-serif; cursor:pointer; white-space:nowrap; }
+      button:disabled { opacity:.5; cursor:default; }
+      table { width:100%; border-collapse:collapse; font:.85rem ui-monospace, Menlo, monospace; margin-top:8px; }
+      th, td { text-align:left; padding:5px 8px; border-bottom:1px solid var(--line); vertical-align:top; word-break:break-all; }
+      th { font:600 .8rem system-ui,sans-serif; color:var(--muted); }
+      .muted { color:var(--muted); font-size:.9rem; }
+      .ok { color:var(--green); } .err { color:var(--red); } .warn { color:var(--amber); }
+    </style>
+  </head>
+  <body>
+    <main>
+      <nav>
+        <a href="/filter-test.html">Filter test (/filter)</a>
+        <a href="/inventory-test.html" class="here">Inventory test (/inventory)</a>
+      </nav>
+      <h1>Inventory test</h1>
+      <p class="muted">Downloads <code>GET /inventory</code> (BUD-14 Bloom filter, <a href="https://github.com/hzrd149/blossom/pull/120">PR #120</a>) and checks blob hashes locally.</p>
+
+      <section>
+        <h2>Server</h2>
+        <label for="server">Blossom server URL (empty = this origin)</label>
+        <div class="row">
+          <input id="server" placeholder="https://almond.slidestr.net" />
+          <button id="fetch">Fetch /inventory</button>
+        </div>
+        <p id="status" class="muted"></p>
+        <table><tbody id="header"></tbody></table>
+      </section>
+
+      <section>
+        <h2>Blob hashes</h2>
+        <p class="muted">One per line, free text before the hash is the label. Each hash is looked up locally in the downloaded filter and compared with <code>HEAD /&lt;sha256&gt;</code> on the server.</p>
+        <textarea id="samples" spellcheck="false">mp4 on almond.slidestr.net (present)  61bff382ad50cbfec64c9756961b9268af3db9bc7bcfb8b24ddf5ee80b97f4a0
+webp on almond.slidestr.net (present)  5c4967bbf53563ee4404d6c37b5c934d727897f5e17475f619f6617e0085eef2
+sha256("hello") (presumably absent)  2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824
+sha256("almond test 1") (presumably absent)  5f679d5ee347b95fc4a4f9af4403af82370e8c7f6c74fbb9e2afa16f84144b8c
+sha256("almond test 2") (presumably absent)  4f01ee8c361afb5eae9a889122fb457520337fd70981304bd5c41ea2907850f6</textarea>
+        <p><button id="check">Check hashes</button></p>
+        <table>
+          <thead><tr><th>Label</th><th>Hash</th><th>Filter</th><th>HEAD</th><th>Verdict</th></tr></thead>
+          <tbody id="results"></tbody>
+        </table>
+      </section>
+    </main>
+    <script>
+      const PATH = "/inventory";
+
+      // BLMF v1, algorithm 1 (BUD-14): 32-byte LE header + Bloom bitmap.
+      const DOMAIN = new TextEncoder().encode("blossom/inventory/v1\0");
+      function decode(buf) {
+        if (buf.length < 32) throw new Error("truncated header");
+        const v = new DataView(buf.buffer, buf.byteOffset, buf.byteLength);
+        if (bytes2hex(buf.subarray(0, 4)) !== "424c4d46") throw new Error("bad magic");
+        if (v.getUint8(4) !== 1) throw new Error("unsupported version");
+        if (v.getUint8(5) !== 1) throw new Error("unsupported algorithm");
+        const k = v.getUint8(6);
+        if (k < 1 || k > 32) throw new Error("invalid k");
+        if (v.getUint8(7) !== 0) throw new Error("non-zero reserved byte");
+        const snapshotAt = v.getBigUint64(8, true), n = v.getBigUint64(16, true), m = v.getBigUint64(24, true);
+        if (m === 0n || m % 8n) throw new Error("invalid m");
+        if (BigInt(buf.length) !== 32n + m / 8n) throw new Error("length does not match m");
+        return {
+          info: () => [["Format", "BLMF v1, algorithm 1 (Bloom)"], ["n (hashes)", n.toString()], ["m (bits)", m.toString()], ["k", k],
+            ["snapshot_at", `${snapshotAt} (${new Date(Number(snapshotAt) * 1000).toISOString()})`],
+            ["Snapshot age", `${Math.round(Date.now() / 1000 - Number(snapshotAt))} s`],
+            ["Bytes per blob", n ? (buf.length / Number(n)).toFixed(2) : "-"]],
+          contains: async (hex) => {
+            const input = new Uint8Array(DOMAIN.length + 32);
+            input.set(DOMAIN); input.set(hex2bytes(hex), DOMAIN.length);
+            const d = new DataView(await crypto.subtle.digest("SHA-256", input));
+            let pos = d.getBigUint64(0, true) % m;
+            const step = (d.getBigUint64(8, true) | 1n) % m;
+            for (let i = 0; i < k; i++) {
+              const p = Number(pos);
+              if (!(buf[32 + (p >> 3)] & (1 << (p & 7)))) return false;
+              pos = (pos + step) % m;
+            }
+            return true;
+          },
+        };
+      }
+
+      const $ = (id) => document.getElementById(id);
+      const MAX_BYTES = 256 * 1024 * 1024;
+      const hex2bytes = (h) => Uint8Array.from(h.match(/../g), (b) => parseInt(b, 16));
+      const bytes2hex = (b) => Array.from(b, (x) => x.toString(16).padStart(2, "0")).join("");
+
+      function baseUrl() {
+        const raw = $("server").value.trim().replace(/\/+$/, "");
+        return raw || (location.origin === "null" ? "" : location.origin);
+      }
+
+      async function fetchEndpoint(path) {
+        const t0 = performance.now();
+        const res = await fetch(baseUrl() + path);
+        if (!res.ok) throw new Error(`HTTP ${res.status} ${res.statusText}`);
+        const declared = Number(res.headers.get("content-length") || 0);
+        if (declared > MAX_BYTES) throw new Error(`response too large (${declared} B)`);
+        const body = new Uint8Array(await res.arrayBuffer());
+        if (body.length > MAX_BYTES) throw new Error(`response too large (${body.length} B)`);
+        return { body, ms: performance.now() - t0, etag: res.headers.get("etag"), cache: res.headers.get("cache-control") };
+      }
+
+      // Ground truth: HEAD /<sha256> (BUD-01).
+      async function headStatus(hash) {
+        try { return (await fetch(`${baseUrl()}/${hash}`, { method: "HEAD" })).status; }
+        catch { return null; }
+      }
+
+      function parseSamples() {
+        return $("samples").value.split("\n").map((l) => l.trim()).filter(Boolean).map((l) => {
+          const m = l.match(/\b([0-9a-fA-F]{64})\b/);
+          return m ? { hash: m[1].toLowerCase(), label: l.replace(m[1], "").trim() || "-" } : { error: l };
+        });
+      }
+
+      function kvTable(rows) {
+        const t = $("header");
+        t.innerHTML = "";
+        for (const [k, v] of rows) {
+          const tr = t.insertRow();
+          tr.insertCell().textContent = k;
+          tr.insertCell().textContent = v;
+        }
+      }
+
+      function cell(tr, text, cls) {
+        const td = tr.insertCell();
+        td.textContent = text;
+        if (cls) td.className = cls;
+      }
+
+      async function checkSamples() {
+        const out = $("results");
+        out.innerHTML = "";
+        if (!filter) return;
+        for (const s of parseSamples()) {
+          const tr = out.insertRow();
+          if (s.error) { cell(tr, s.error, "err"); cell(tr, "not a 64-char hex hash", "err"); continue; }
+          const [inFilter, head] = await Promise.all([filter.contains(s.hash), headStatus(s.hash)]);
+          const exists = head === 200;
+          let verdict = "consistent", cls = "ok";
+          if (head === null) { verdict = "HEAD failed"; cls = "warn"; }
+          else if (inFilter && !exists) { verdict = "false positive (or stale snapshot)"; cls = "warn"; }
+          else if (!inFilter && exists) { verdict = "negative but present (stale snapshot, or a bug)"; cls = "err"; }
+          cell(tr, s.label);
+          cell(tr, s.hash.slice(0, 12) + "…");
+          cell(tr, inFilter ? "maybe present" : "absent");
+          cell(tr, head === null ? "error" : head);
+          cell(tr, verdict, cls);
+        }
+      }
+
+      async function load() {
+        $("fetch").disabled = true;
+        $("status").className = "muted";
+        $("status").textContent = "Fetching…";
+        filter = null;
+        try {
+          const r = await fetchEndpoint(PATH);
+          filter = decode(r.body);
+          kvTable([["Size", `${r.body.length} B (${(r.body.length / 1024).toFixed(1)} KiB)`], ["Download", `${r.ms.toFixed(0)} ms`], ["ETag", r.etag], ["Cache-Control", r.cache], ...filter.info()]);
+          $("status").className = "ok";
+          $("status").textContent = "OK";
+          await checkSamples();
+        } catch (e) {
+          kvTable([]);
+          $("results").innerHTML = "";
+          $("status").className = "err";
+          $("status").textContent = `Failed: ${e.message}. An unavailable filter is not an empty one.`;
+        } finally {
+          $("fetch").disabled = false;
+        }
+      }
+
+      let filter = null;
+      $("fetch").onclick = load;
+      $("check").onclick = checkSamples;
+      load();
+    </script>
+  </body>
+</html>

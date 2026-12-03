@@ -25,6 +25,7 @@ Almond pages and diagnostics:
 | `GET /favicon.ico` | Almond favicon; disabled together with the homepage |
 | `GET /config` | Config editor |
 | `GET /filter` | [Binary Fuse 16 filter](/blossom/filter-spec) over all stored hashes |
+| `GET /inventory` | [BUD-14](https://github.com/hzrd149/blossom/pull/120) Bloom filter (`BLMF` v1) over public hashes; reference implementation for comparison with `/filter` |
 | `GET /metrics` | Prometheus metrics; requires `Authorization: Bearer <ALMOND_METRICS_TOKEN>` |
 | `GET /admin/wallet` | Operator wallet balance; requires admin NIP-98 authorization |
 | `POST /admin/withdraw`, `GET /admin/withdraw/<request-id>`, `POST /admin/withdraw/<request-id>/reclaim` | Export, inspect or reclaim operator Cashu; require admin NIP-98 authorization |

@@ -222,6 +222,18 @@ pub struct CachedFilter {
     pub last_modified: String,
 }
 
+/// A rendered BUD-14 inventory, valid for one index generation and at most
+/// [`INVENTORY_MAX_AGE_SECS`] (expirations do not move the generation).
+pub struct CachedInventory {
+    pub generation: u64,
+    /// Snapshot cutoff, Unix seconds.
+    pub snapshot_at: u64,
+    pub body: bytes::Bytes,
+    pub etag: String,
+}
+
+pub const INVENTORY_MAX_AGE_SECS: u64 = 60;
+
 #[derive(Clone)]
 pub struct AppState {
     pub admin: Arc<crate::admin::AdminState>,
@@ -267,6 +279,9 @@ pub struct AppState {
     pub max_upstream_cache_ttl_secs: u64,
     /// Cached BUD-11 filter, rebuilt only when the index generation moves.
     pub filter_cache: Arc<RwLock<Option<CachedFilter>>>,
+    /// Cached BUD-14 inventory, rebuilt when the index generation moves or
+    /// it exceeds [`INVENTORY_MAX_AGE_SECS`].
+    pub inventory_cache: Arc<RwLock<Option<CachedInventory>>>,
     pub upstream_servers: Vec<String>,
     pub upstream_mode: UpstreamMode,
     pub max_upstream_download_size_bytes: u64,

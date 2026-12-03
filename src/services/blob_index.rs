@@ -242,6 +242,25 @@ impl BlobIndex {
             .collect();
         (keys, entries.generation)
     }
+
+    /// Distinct SHA-256 digests of non-expired entries at `now`, for the
+    /// BUD-14 inventory, plus the index generation they were read at.
+    pub async fn inventory_hashes(&self, now: u64) -> (Vec<[u8; 32]>, u64) {
+        let entries = self.entries.read().await;
+        let mut hashes: Vec<[u8; 32]> = entries
+            .map
+            .iter()
+            .filter(|(_, metadata)| metadata.expiration.is_none_or(|e| e > now))
+            .filter_map(|(key, _)| {
+                let mut digest = [0u8; 32];
+                hex::decode_to_slice(key.get(..64)?, &mut digest).ok()?;
+                Some(digest)
+            })
+            .collect();
+        hashes.sort_unstable();
+        hashes.dedup();
+        (hashes, entries.generation)
+    }
 }
 
 #[cfg(test)]
@@ -354,6 +373,22 @@ mod tests {
         assert_eq!(stats.count, 2);
         assert_eq!(stats.total_bytes, 15);
         assert!(index.get("a").await.is_none());
+    }
+
+    #[tokio::test]
+    async fn inventory_hashes_skip_expired_and_dedup_extensions() {
+        let index = BlobIndex::new();
+        let live = "a".repeat(64);
+        index.insert(live.clone(), meta(1)).await;
+        index.insert(format!("{live}.png"), meta(3)).await;
+        let mut m = meta(2);
+        m.expiration = Some(200);
+        index.insert("b".repeat(64), m.clone()).await;
+        m.expiration = Some(100);
+        index.insert("c".repeat(64), m).await;
+
+        let (hashes, _) = index.inventory_hashes(100).await;
+        assert_eq!(hashes.len(), 2);
     }
 
     #[tokio::test]

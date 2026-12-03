@@ -77,8 +77,8 @@ use axum::{
     routing::{delete, get, put},
 };
 use handlers::{
-    delete_blob, get_filter, get_metrics, get_upstream, get_wot, handle_file_request, list_blobs,
-    mirror_blob, patch_upload, report_blob, upload_file,
+    delete_blob, get_filter, get_inventory, get_metrics, get_upstream, get_wot,
+    handle_file_request, list_blobs, mirror_blob, patch_upload, report_blob, upload_file,
 };
 use middleware::cors_middleware;
 use tower::limit::ConcurrencyLimitLayer;
@@ -219,12 +219,20 @@ async fn serve_favicon(State(state): State<AppState>) -> Result<impl IntoRespons
 }
 
 async fn serve_filter_test() -> Result<axum::response::Response<axum::body::Body>, StatusCode> {
-    use axum::{http::header, response::Response};
+    serve_html(include_str!("filter-test.html"))
+}
 
-    Response::builder()
+async fn serve_inventory_test() -> Result<axum::response::Response<axum::body::Body>, StatusCode> {
+    serve_html(include_str!("inventory-test.html"))
+}
+
+fn serve_html(
+    html: &'static str,
+) -> Result<axum::response::Response<axum::body::Body>, StatusCode> {
+    axum::response::Response::builder()
         .status(StatusCode::OK)
-        .header(header::CONTENT_TYPE, "text/html; charset=utf-8")
-        .body(axum::body::Body::from(include_str!("filter-test.html")))
+        .header(axum::http::header::CONTENT_TYPE, "text/html; charset=utf-8")
+        .body(axum::body::Body::from(html))
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)
 }
 
@@ -369,6 +377,7 @@ pub fn standalone_extras(state: AppState) -> Router {
     let routes = Router::new()
         .route("/_wot", get(get_wot))
         .route("/filter", get(get_filter))
+        .route("/inventory", get(get_inventory))
         .route("/_upstream", get(get_upstream))
         .route("/_metrics", get(get_metrics))
         .route("/metrics", get(get_metrics))
@@ -376,6 +385,7 @@ pub fn standalone_extras(state: AppState) -> Router {
         .route("/index.html", get(serve_index))
         .route("/favicon.ico", get(serve_favicon))
         .route("/filter-test.html", get(serve_filter_test))
+        .route("/inventory-test.html", get(serve_inventory_test))
         .route("/config", get(serve_config_editor));
     with_common_layers(routes, state)
 }
@@ -643,6 +653,7 @@ pub async fn build_state(
         max_file_age_secs: cfg.upload_max_age.as_secs(),
         max_upstream_cache_ttl_secs: cfg.upstream_cache_ttl.as_secs(),
         filter_cache: Arc::new(RwLock::new(None)),
+        inventory_cache: Arc::new(RwLock::new(None)),
         upstream_servers: cfg.upstream_servers.clone(),
         upstream_mode: cfg.upstream_mode,
         max_upstream_download_size_bytes: cfg.upstream_max_download_size,
