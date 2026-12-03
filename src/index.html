@@ -291,7 +291,7 @@
           <div><dt>🌸 download</dt><dd><code>GET /&lt;sha256&gt;</code> with any file extension, range requests, ETag and immutable caching</dd></div>
           <div><dt>🌸 delete</dt><dd><code>DELETE /&lt;sha256&gt;</code> with a single-use BUD-11 authorization from an allowlisted npub</dd></div>
           <div><dt>🌸 list</dt><dd><code>GET /list/&lt;pubkey&gt;</code> with cursor pagination, for allowlisted npubs</dd></div>
-          <div><dt>🌸 filter</dt><dd><code>GET /filter</code>: a compact filter (binary fuse or bloom) of every stored hash</dd></div>
+          <div><dt>🌸 filter</dt><dd><code>GET /filter</code>: a compact Binary Fuse filter (<code>BFF\0</code> v1) of every stored hash</dd></div>
           <div><dt>🌸 storage</dt><dd>local filesystem or an optional S3-compatible bucket; the blob index lives in memory, and with cashu on, one embedded SQLite file holds the wallet and paid retention</dd></div>
           <div><dt>🌸 retention</dt><dd>built for temporary blobs: optional max age, size and count limits; oldest go first (FIFO), but paid blobs stay until their paid date</dd></div>
           <div><dt>🌸 access</dt><dd>anyone with a nostr key by default; or allowlisted npubs, their web of trust, DVMs, or off</dd></div>

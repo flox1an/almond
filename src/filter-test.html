@@ -3,463 +3,1210 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>Filter Test - Almond</title>
-    <script src="https://cdn.jsdelivr.net/npm/@msgpack/msgpack@3.1.2/dist.umd/msgpack.min.js"></script>
+    <title>Blossom Binary Fuse Filter Inspector - Almond</title>
     <style>
+      :root {
+        --bg: #0c0c10;
+        --panel: #14141c;
+        --panel-alt: #1b1b26;
+        --border: rgba(255, 73, 133, 0.28);
+        --pink: #ff4985;
+        --pink-soft: #ff8ab0;
+        --text: #ececf2;
+        --muted: #9898ad;
+        --green: #4ade80;
+        --red: #f87171;
+        --amber: #fbbf24;
+        --cyan: #38bdf8;
+        --purple: #c084fc;
+        --teal: #2dd4bf;
+        --orange: #fb923c;
+        --indigo: #818cf8;
+        --lime: #a3e635;
+        --mono: ui-monospace, "SFMono-Regular", Menlo, Monaco, Consolas, monospace;
+      }
+
       * {
         margin: 0;
         padding: 0;
         box-sizing: border-box;
       }
+
       body {
-        font-family: "Courier New", Courier, monospace;
-        background: linear-gradient(to bottom, #111, #000);
-        color: rgb(255, 73, 133);
-        padding: 20px;
+        font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+        background: radial-gradient(circle at top, #181320 0%, var(--bg) 55%);
+        color: var(--text);
+        padding: 24px 16px 64px;
         min-height: 100vh;
+        line-height: 1.5;
       }
+
       .container {
-        max-width: 800px;
+        max-width: 1040px;
         margin: 0 auto;
       }
-      h1 {
-        margin-bottom: 30px;
+
+      header {
         text-align: center;
-        letter-spacing: 0.1em;
+        margin-bottom: 28px;
       }
-      .section {
-        background: rgba(255, 73, 133, 0.05);
-        border: 1px solid rgba(255, 73, 133, 0.3);
+
+      header h1 {
+        color: var(--pink);
+        font-size: 1.7rem;
+        letter-spacing: 0.04em;
+        margin-bottom: 6px;
+      }
+
+      header p {
+        color: var(--muted);
+        font-size: 0.92rem;
+      }
+
+      code {
+        font-family: var(--mono);
+        font-size: 0.88em;
+        background: rgba(255, 255, 255, 0.06);
+        padding: 1px 5px;
+        border-radius: 4px;
+      }
+
+      .card {
+        background: var(--panel);
+        border: 1px solid var(--border);
+        border-radius: 10px;
         padding: 20px;
         margin-bottom: 20px;
-        border-radius: 5px;
       }
-      .section h2 {
-        margin-bottom: 15px;
-        font-size: 1.2em;
-        color: rgb(255, 100, 150);
+
+      .card h2 {
+        font-size: 1.08rem;
+        color: var(--pink-soft);
+        margin-bottom: 14px;
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 10px;
       }
+
+      .badge {
+        font-family: var(--mono);
+        font-size: 0.76rem;
+        padding: 2px 8px;
+        border-radius: 999px;
+        background: rgba(255, 73, 133, 0.14);
+        color: var(--pink-soft);
+        border: 1px solid rgba(255, 73, 133, 0.35);
+      }
+
+      .row {
+        display: flex;
+        gap: 10px;
+        flex-wrap: wrap;
+        align-items: center;
+      }
+
+      .row > input[type="text"] {
+        flex: 1 1 280px;
+      }
+
       label {
         display: block;
-        margin-bottom: 5px;
-        font-size: 0.9em;
+        font-size: 0.85rem;
+        color: var(--muted);
+        margin-bottom: 6px;
       }
-      input[type="text"] {
+
+      input[type="text"],
+      input[type="file"] {
         width: 100%;
-        padding: 10px;
-        background: #111;
-        border: 1px solid rgba(255, 73, 133, 0.5);
-        color: rgb(255, 73, 133);
-        font-family: "Courier New", Courier, monospace;
-        font-size: 0.9em;
-        margin-bottom: 10px;
+        padding: 9px 12px;
+        background: var(--bg);
+        border: 1px solid rgba(255, 73, 133, 0.4);
+        border-radius: 6px;
+        color: var(--text);
+        font-family: var(--mono);
+        font-size: 0.88rem;
       }
+
       input[type="text"]:focus {
         outline: none;
-        border-color: rgb(255, 73, 133);
+        border-color: var(--pink);
       }
+
       button {
-        background: rgba(255, 73, 133, 0.2);
-        border: 1px solid rgb(255, 73, 133);
-        color: rgb(255, 73, 133);
-        padding: 10px 20px;
+        background: rgba(255, 73, 133, 0.16);
+        border: 1px solid var(--pink);
+        color: var(--text);
+        padding: 9px 15px;
+        border-radius: 6px;
         cursor: pointer;
-        font-family: "Courier New", Courier, monospace;
-        font-size: 1em;
-        transition: all 0.3s;
+        font-family: var(--mono);
+        font-size: 0.85rem;
+        transition: background 0.15s ease;
+        white-space: nowrap;
       }
-      button:hover {
-        background: rgba(255, 73, 133, 0.4);
+
+      button:hover:not(:disabled) {
+        background: rgba(255, 73, 133, 0.34);
       }
+
+      button.secondary {
+        background: rgba(255, 255, 255, 0.05);
+        border-color: rgba(255, 255, 255, 0.22);
+        color: var(--text);
+      }
+
+      button.secondary:hover:not(:disabled) {
+        background: rgba(255, 255, 255, 0.12);
+      }
+
       button:disabled {
-        opacity: 0.5;
+        opacity: 0.45;
         cursor: not-allowed;
       }
-      .result {
-        margin-top: 15px;
-        padding: 15px;
-        background: rgba(0, 0, 0, 0.5);
-        border-left: 3px solid rgb(255, 73, 133);
-        word-wrap: break-word;
+
+      .stats-grid {
+        display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+        gap: 10px;
+        margin-top: 14px;
       }
-      .result pre {
-        white-space: pre-wrap;
-        font-family: "Courier New", Courier, monospace;
-        font-size: 0.85em;
+
+      .stat {
+        background: var(--panel-alt);
+        border: 1px solid rgba(255, 255, 255, 0.08);
+        border-radius: 8px;
+        padding: 10px 12px;
       }
-      .success {
-        color: rgb(100, 255, 100);
+
+      .stat .k {
+        font-size: 0.74rem;
+        color: var(--muted);
+        text-transform: uppercase;
+        letter-spacing: 0.05em;
       }
-      .failure {
-        color: rgb(255, 100, 100);
+
+      .stat .v {
+        font-family: var(--mono);
+        font-size: 1rem;
+        margin-top: 2px;
+        word-break: break-all;
       }
-      .link {
-        color: rgb(100, 200, 255);
-        text-decoration: underline;
+
+      /* Color-coded 32-byte header hex dump */
+      .hex-grid {
+        display: grid;
+        grid-template-columns: repeat(16, minmax(0, 1fr));
+        gap: 4px;
+        margin: 12px 0 16px;
+        font-family: var(--mono);
+        font-size: 0.82rem;
       }
-      .error {
-        color: rgb(255, 100, 100);
+
+      @media (max-width: 720px) {
+        .hex-grid {
+          grid-template-columns: repeat(8, minmax(0, 1fr));
+        }
+      }
+
+      .hex-byte {
+        text-align: center;
+        padding: 6px 2px;
+        border-radius: 5px;
+        border: 1px solid transparent;
+        user-select: all;
+        cursor: default;
+      }
+
+      .hex-byte .off {
+        display: block;
+        font-size: 0.62rem;
+        opacity: 0.65;
+      }
+
+      .f-magic { background: rgba(255, 73, 133, 0.18); border-color: rgba(255, 73, 133, 0.5); color: #ff8ab0; }
+      .f-ver   { background: rgba(56, 189, 248, 0.18); border-color: rgba(56, 189, 248, 0.5); color: #7dd3fc; }
+      .f-bits  { background: rgba(74, 222, 128, 0.18); border-color: rgba(74, 222, 128, 0.5); color: #86efac; }
+      .f-flags { background: rgba(148, 163, 184, 0.16); border-color: rgba(148, 163, 184, 0.45); color: #cbd5e1; }
+      .f-seed  { background: rgba(192, 132, 252, 0.18); border-color: rgba(192, 132, 252, 0.5); color: #d8b4fe; }
+      .f-segl  { background: rgba(251, 191, 36, 0.18); border-color: rgba(251, 191, 36, 0.5); color: #fde68a; }
+      .f-mask  { background: rgba(251, 146, 60, 0.18); border-color: rgba(251, 146, 60, 0.5); color: #fdba74; }
+      .f-scl   { background: rgba(45, 212, 191, 0.18); border-color: rgba(45, 212, 191, 0.5); color: #5eead4; }
+      .f-cnt   { background: rgba(129, 140, 248, 0.18); border-color: rgba(129, 140, 248, 0.5); color: #a5b4fc; }
+
+      table {
+        width: 100%;
+        border-collapse: collapse;
+        font-size: 0.84rem;
+      }
+
+      th,
+      td {
+        text-align: left;
+        padding: 7px 8px;
+        border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+        vertical-align: top;
+      }
+
+      th {
+        color: var(--muted);
+        font-weight: 600;
+        font-size: 0.76rem;
+        text-transform: uppercase;
+        letter-spacing: 0.04em;
+      }
+
+      td.mono {
+        font-family: var(--mono);
+      }
+
+      .swatch {
+        display: inline-block;
+        width: 10px;
+        height: 10px;
+        border-radius: 3px;
+        margin-right: 6px;
+        vertical-align: middle;
+      }
+
+      /* Payload slots */
+      .slots-grid {
+        display: grid;
+        grid-template-columns: repeat(auto-fill, minmax(112px, 1fr));
+        gap: 6px;
         margin-top: 10px;
+        font-family: var(--mono);
+        font-size: 0.78rem;
       }
-      .loading {
-        color: rgb(255, 200, 100);
+
+      .slot {
+        background: var(--panel-alt);
+        border: 1px solid rgba(255, 255, 255, 0.08);
+        border-radius: 6px;
+        padding: 6px 8px;
       }
+
+      .slot.hit-h0 { border-color: var(--green); background: rgba(74, 222, 128, 0.14); }
+      .slot.hit-h1 { border-color: var(--cyan); background: rgba(56, 189, 248, 0.14); }
+      .slot.hit-h2 { border-color: var(--amber); background: rgba(251, 191, 36, 0.14); }
+
+      .slot .idx { color: var(--muted); font-size: 0.7rem; }
+      .slot .val { color: var(--text); font-weight: 600; }
+      .slot .raw { color: var(--muted); font-size: 0.68rem; }
+
+      /* Lookup trace */
+      .trace {
+        margin-top: 14px;
+        background: var(--bg);
+        border: 1px solid rgba(255, 255, 255, 0.1);
+        border-radius: 8px;
+        padding: 14px;
+        font-family: var(--mono);
+        font-size: 0.83rem;
+      }
+
+      .trace-step {
+        padding: 6px 0;
+        border-bottom: 1px dashed rgba(255, 255, 255, 0.08);
+      }
+
+      .trace-step:last-child {
+        border-bottom: none;
+      }
+
+      .trace-step .step-title {
+        color: var(--pink-soft);
+        font-weight: 600;
+        margin-bottom: 2px;
+      }
+
+      .verdict {
+        margin-top: 12px;
+        padding: 12px 14px;
+        border-radius: 8px;
+        font-weight: 600;
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        flex-wrap: wrap;
+        gap: 10px;
+      }
+
+      .verdict.match {
+        background: rgba(74, 222, 128, 0.14);
+        border: 1px solid var(--green);
+        color: var(--green);
+      }
+
+      .verdict.miss {
+        background: rgba(248, 113, 113, 0.14);
+        border: 1px solid var(--red);
+        color: var(--red);
+      }
+
+      .verdict a {
+        color: var(--cyan);
+        text-decoration: underline;
+        font-family: var(--mono);
+        font-size: 0.84rem;
+      }
+
+      .chip-list {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 8px;
+        margin-top: 12px;
+      }
+
+      .chip {
+        background: var(--panel-alt);
+        border: 1px solid rgba(255, 255, 255, 0.14);
+        border-radius: 6px;
+        padding: 5px 9px;
+        font-family: var(--mono);
+        font-size: 0.78rem;
+        cursor: pointer;
+        color: var(--text);
+      }
+
+      .chip:hover {
+        border-color: var(--pink);
+      }
+
+      .msg {
+        margin-top: 10px;
+        font-size: 0.86rem;
+      }
+
+      .msg.err { color: var(--red); }
+      .msg.ok { color: var(--green); }
+      .msg.muted { color: var(--muted); }
     </style>
   </head>
   <body>
     <div class="container">
-      <h1>🌸 Filter Test Tool</h1>
+      <header>
+        <h1>🌸 Blossom Binary Fuse Filter Inspector</h1>
+        <p>
+          Interactive <code>BFF\0</code> v1 demo — upload blobs, fetch
+          <code>GET /filter</code> as raw binary, dissect every header byte, and
+          trace client-side JavaScript lookups step by step.
+        </p>
+      </header>
 
-      <div class="section">
-        <h2>1. Download Filter</h2>
-        <label for="filter-url">Filter Endpoint URL:</label>
-        <input
-          type="text"
-          id="filter-url"
-          value="/filter"
-          placeholder="https://example.com/filter"
-        />
-        <button id="download-btn" onclick="downloadFilter()">Download Filter</button>
-        <div id="filter-result"></div>
-      </div>
+      <!-- Target Server -->
+      <section class="card">
+        <h2>
+          <span>Target Blossom Server</span>
+          <span class="badge">Full URL or /filter</span>
+        </h2>
+        <label for="server-url">
+          Blossom Server URL (e.g. <code>https://blossom.example.com</code> or
+          <code>https://blossom.example.com/filter</code>):
+        </label>
+        <div class="row">
+          <input
+            type="text"
+            id="server-url"
+            placeholder="https://blossom.example.com"
+          />
+          <button id="download-btn" onclick="downloadFilter()">Fetch /filter</button>
+        </div>
+        <div id="filter-status" class="msg muted"></div>
+        <div id="filter-stats" class="stats-grid" style="display: none"></div>
+      </section>
 
-      <div class="section">
-        <h2>2. Test SHA256 Hash</h2>
-        <label for="sha256-input">SHA256 Hash (64 hex chars):</label>
-        <input
-          type="text"
-          id="sha256-input"
-          placeholder="e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
-          maxlength="64"
-        />
-        <button id="test-btn" onclick="testHash()" disabled>Test Hash</button>
+      <!-- 1. Upload Test Blobs -->
+      <section class="card">
+        <h2>
+          <span>1. Upload Test Blob (Optional)</span>
+          <span class="badge">PUT /upload</span>
+        </h2>
+        <div class="row" style="margin-bottom: 10px">
+          <input
+            type="text"
+            id="upload-text"
+            placeholder="Type sample text to upload as a blob..."
+            value="hello blossom binary fuse filter!"
+          />
+          <button id="upload-text-btn" onclick="uploadTextBlob()">Upload Text</button>
+          <button class="secondary" id="upload-rand-btn" onclick="uploadRandomBlob()">
+            Upload Random Blob
+          </button>
+        </div>
+        <div class="row">
+          <input type="file" id="upload-file" style="flex: 1 1 260px" />
+          <button class="secondary" id="upload-file-btn" onclick="uploadFileBlob()">
+            Upload File
+          </button>
+        </div>
+        <div id="upload-status" class="msg muted"></div>
+        <div id="uploaded-chips" class="chip-list"></div>
+      </section>
+
+      <!-- 2. Binary Protocol Dissector -->
+      <section class="card" id="dissector-card" style="display: none">
+        <h2>
+          <span>2. Binary Wire Dissector</span>
+          <span class="badge">32-Byte LE Header + Packed Fingerprints</span>
+        </h2>
+        <p class="msg muted" style="margin-top: 0">
+          Every multi-byte integer is unsigned <strong>Little-Endian</strong>.
+          Hover any byte to see its field and offset.
+        </p>
+        <div id="header-hex" class="hex-grid"></div>
+        <table>
+          <thead>
+            <tr>
+              <th>Field</th>
+              <th>Offset</th>
+              <th>Type</th>
+              <th>Raw Bytes (LE)</th>
+              <th>Decoded Value</th>
+              <th>Meaning</th>
+            </tr>
+          </thead>
+          <tbody id="header-table"></tbody>
+        </table>
+
+        <h3 style="margin-top: 20px; font-size: 0.95rem; color: var(--pink-soft)">
+          Fingerprint Payload Preview (<span id="payload-summary"></span>)
+        </h3>
+        <div id="payload-slots" class="slots-grid"></div>
+      </section>
+
+      <!-- 3. Lookup & Step-by-Step Math Trace -->
+      <section class="card">
+        <h2>
+          <span>3. Client-Side Lookup &amp; Math Trace</span>
+          <span class="badge">Zero-Dependency JS · DataView + BigInt</span>
+        </h2>
+        <label for="sha256-input">SHA-256 Hash (64 hex chars):</label>
+        <div class="row">
+          <input
+            type="text"
+            id="sha256-input"
+            placeholder="e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+            maxlength="64"
+          />
+          <button id="test-btn" onclick="testHash()" disabled>Evaluate contains()</button>
+          <button class="secondary" id="rand-hash-btn" onclick="testRandomAbsentHash()" disabled>
+            Test Random Hash
+          </button>
+        </div>
         <div id="test-result"></div>
-      </div>
+      </section>
     </div>
 
     <script>
+      const MASK_64 = 0xffffffffffffffffn;
+
+      function hexToBytes(hex) {
+        if (hex.length !== 64 || !/^[0-9a-f]{64}$/i.test(hex)) {
+          throw new Error("Expected 64-character hex SHA-256 string");
+        }
+        const out = new Uint8Array(32);
+        for (let i = 0; i < 32; i++) {
+          out[i] = parseInt(hex.slice(i * 2, i * 2 + 2), 16);
+        }
+        return out;
+      }
+
+      function bytesToHex(bytes, sep = " ") {
+        return Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join(sep);
+      }
+
       /**
-       * BinaryFuseFilter - Client-side implementation of Binary Fuse Filter
-       *
-       * This class provides a reusable implementation for working with binary fuse filters,
-       * including downloading filters from servers, deserializing MessagePack data, and
-       * testing SHA-256 hashes against the filter.
-       *
-       * @example
-       * const filter = new BinaryFuseFilter();
-       * await filter.download('https://example.com/filter');
-       * const exists = filter.testHash('53860ca3a463ad7170fe1f1e5b08bf4b...');
+       * Zero-dependency BFF\0 v1 16-bit Binary Fuse Filter client.
+       * Implements docs/blossom/filter-spec.md.
        */
       class BinaryFuseFilter {
-        constructor() {
-          this.filterData = null;
-          this.filterType = null;
-          this.deserializedFilter = null;
+        constructor(input) {
+          const bytes = input instanceof Uint8Array ? input : new Uint8Array(input);
+          if (bytes.byteLength < 32) {
+            throw new Error("Invalid BFF: buffer smaller than 32-byte header");
+          }
+
+          const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+
+          if (
+            view.getUint8(0) !== 0x42 ||
+            view.getUint8(1) !== 0x46 ||
+            view.getUint8(2) !== 0x46 ||
+            view.getUint8(3) !== 0x00
+          ) {
+            throw new Error("Invalid BFF: bad magic bytes");
+          }
+
+          const version = view.getUint8(4);
+          if (version !== 1) {
+            throw new Error(`Unsupported BFF version: ${version}`);
+          }
+
+          const bits = view.getUint8(5);
+          if (bits !== 16) {
+            throw new Error(`Unsupported fingerprint_bits: ${bits} (v1 requires 16)`);
+          }
+
+          const flags = view.getUint16(6, true);
+          if (flags !== 0) {
+            throw new Error(`Unsupported non-zero flags: ${flags}`);
+          }
+
+          this.bytes = bytes;
+          this.bits = 16;
+          this.version = version;
+          this.flags = flags;
+          this.elemSize = 2;
+          this.seed = view.getBigUint64(8, true);
+          this.segmentLength = view.getUint32(16, true);
+          this.segmentLengthMask = view.getUint32(20, true);
+          this.segmentCountLength = view.getUint32(24, true);
+          this.fingerprintCount = view.getUint32(28, true);
+          this.byteLength = bytes.byteLength;
+
+          const expectedBytes = 32n + BigInt(this.fingerprintCount) * 2n;
+          if (BigInt(bytes.byteLength) !== expectedBytes) {
+            throw new Error(
+              `Invalid BFF: expected ${expectedBytes} bytes, got ${bytes.byteLength}`
+            );
+          }
+
+          if (this.fingerprintCount === 0) {
+            if (
+              this.seed !== 0n ||
+              this.segmentLength !== 0 ||
+              this.segmentLengthMask !== 0 ||
+              this.segmentCountLength !== 0
+            ) {
+              throw new Error(
+                "Invalid BFF: empty filter must have seed and all geometry fields set to 0"
+              );
+            }
+          } else {
+            if (
+              this.segmentLength === 0 ||
+              (this.segmentLength & (this.segmentLength - 1)) !== 0
+            ) {
+              throw new Error("Invalid BFF: segment_length must be a power of two");
+            }
+            if (this.segmentLengthMask !== this.segmentLength - 1) {
+              throw new Error("Invalid BFF: segment_length_mask mismatch");
+            }
+            if (
+              this.segmentCountLength === 0 ||
+              this.segmentCountLength % this.segmentLength !== 0
+            ) {
+              throw new Error(
+                "Invalid BFF: segment_count_length must be a non-zero multiple of segment_length"
+              );
+            }
+            if (
+              BigInt(this.segmentCountLength) + 2n * BigInt(this.segmentLength) !==
+              BigInt(this.fingerprintCount)
+            ) {
+              throw new Error(
+                "Invalid BFF: fingerprint_count must equal segment_count_length + 2 * segment_length"
+              );
+            }
+          }
+
+          this.view = view;
+        }
+
+        readFingerprint(index) {
+          return this.view.getUint16(32 + index * 2, true);
+        }
+
+        readFingerprintRawBytes(index) {
+          const offset = 32 + index * 2;
+          return this.bytes.slice(offset, offset + 2);
         }
 
         /**
-         * Download filter data from a URL
-         * @param {string} url - The filter endpoint URL
-         * @returns {Promise<Object>} The filter data
+         * Evaluate membership and return full intermediate trace for inspection.
          */
-        async download(url) {
-          const response = await fetch(url);
+        evaluateWithTrace(sha256) {
+          const digest = typeof sha256 === "string" ? hexToBytes(sha256) : sha256;
+          if (digest.byteLength !== 32) {
+            throw new Error("SHA-256 digest must be exactly 32 bytes");
+          }
+          if (this.fingerprintCount === 0) {
+            return { empty: true, match: false };
+          }
+
+          const prefixBytes = digest.slice(0, 8);
+          const digestView = new DataView(digest.buffer, digest.byteOffset, 8);
+          const key = digestView.getBigUint64(0, true);
+
+          // Step 2: MurmurHash3 fmix64
+          let h = (key + this.seed) & MASK_64;
+          h ^= h >> 33n;
+          h = (h * 0xff51afd7ed558ccdn) & MASK_64;
+          h ^= h >> 33n;
+          h = (h * 0xc4ceb9fe1a85ec53n) & MASK_64;
+          h ^= h >> 33n;
+
+          // Step 3: Expected 16-bit fingerprint
+          const fp = Number((h ^ (h >> 32n)) & 0xffffn);
+
+          // Step 4: Indices h0, h1, h2
+          const h0 = Number((h * BigInt(this.segmentCountLength)) >> 64n);
+          const h1 =
+            ((h0 + this.segmentLength) ^
+              (Number((h >> 18n) & 0xffffffffn) & this.segmentLengthMask)) >>>
+            0;
+          const h2 =
+            ((h0 + 2 * this.segmentLength) ^
+              (Number(h & 0xffffffffn) & this.segmentLengthMask)) >>>
+            0;
+
+          if (
+            h0 >= this.fingerprintCount ||
+            h1 >= this.fingerprintCount ||
+            h2 >= this.fingerprintCount
+          ) {
+            throw new Error("Corrupt BFF: computed index out of bounds");
+          }
+
+          const v0 = this.readFingerprint(h0);
+          const v1 = this.readFingerprint(h1);
+          const v2 = this.readFingerprint(h2);
+          const xor = (v0 ^ v1 ^ v2) >>> 0;
+
+          return {
+            empty: false,
+            prefixBytes,
+            key,
+            h,
+            fp,
+            h0,
+            h1,
+            h2,
+            v0,
+            v1,
+            v2,
+            raw0: this.readFingerprintRawBytes(h0),
+            raw1: this.readFingerprintRawBytes(h1),
+            raw2: this.readFingerprintRawBytes(h2),
+            xor,
+            match: xor === fp,
+          };
+        }
+
+        contains(sha256) {
+          return this.evaluateWithTrace(sha256).match;
+        }
+      }
+
+      let activeFilter = null;
+      let activeMeta = null;
+      let lastTrace = null;
+      const uploadedBlobs = [];
+
+      function hexPad(n, width) {
+        return "0x" + n.toString(16).padStart(width, "0");
+      }
+
+      async function sha256Hex(uint8) {
+        const digest = await crypto.subtle.digest("SHA-256", uint8);
+        return bytesToHex(new Uint8Array(digest), "");
+      }
+
+      function resolveBaseUrl() {
+        let raw = (document.getElementById("server-url").value || "").trim();
+        if (!raw) {
+          return window.location.origin && window.location.origin !== "null"
+            ? window.location.origin
+            : "";
+        }
+        // Accept full Blossom server URLs (https://host, https://host/),
+        // full filter URLs (https://host/filter), or relative /filter.
+        raw = raw.replace(/\/filter(\?.*)?$/i, "").replace(/\/+$/, "");
+        return raw;
+      }
+
+      function filterEndpointUrl() {
+        const base = resolveBaseUrl();
+        return base ? `${base}/filter` : "/filter";
+      }
+
+      function uploadUrlFromFilterUrl() {
+        const base = resolveBaseUrl();
+        return base ? `${base}/upload` : "/upload";
+      }
+
+      function blobDownloadUrl(hash) {
+        const base = resolveBaseUrl();
+        return base ? `${base}/${hash}` : `/${hash}`;
+      }
+
+      async function buildBlossomUploadAuth(sha256) {
+        if (!window.nostr || typeof window.nostr.signEvent !== "function") {
+          return null;
+        }
+        const now = Math.floor(Date.now() / 1000);
+        const event = {
+          kind: 24242,
+          created_at: now,
+          tags: [
+            ["t", "upload"],
+            ["x", sha256],
+            ["expiration", String(now + 300)],
+          ],
+          content: "Upload test blob from Almond Filter Inspector",
+        };
+        const signed = await window.nostr.signEvent(event);
+        return "Nostr " + btoa(JSON.stringify(signed));
+      }
+
+      async function uploadBytes(bytes, contentType, label) {
+        const status = document.getElementById("upload-status");
+        status.className = "msg muted";
+        status.textContent = `Uploading "${label}" (${bytes.byteLength} bytes)...`;
+
+        try {
+          const localHash = await sha256Hex(bytes);
+          const headers = {
+            "Content-Type": contentType || "application/octet-stream",
+            "X-SHA-256": localHash,
+          };
+          const auth = await buildBlossomUploadAuth(localHash);
+          if (auth) {
+            headers["Authorization"] = auth;
+          }
+          const res = await fetch(uploadUrlFromFilterUrl(), {
+            method: "PUT",
+            headers,
+            body: bytes,
+          });
+          if (!res.ok) {
+            const reason = res.headers.get("x-reason") || (await res.text());
+            const hint =
+              res.status === 401 && !auth
+                ? " (Tip: enable a NIP-07 Nostr extension like Alby/nos2x to sign Blossom kind 24242 uploads.)"
+                : "";
+            throw new Error(`HTTP ${res.status}: ${reason || res.statusText}${hint}`);
+          }
+          const descriptor = await res.json();
+          const hash = descriptor.sha256 || localHash;
+
+          if (!uploadedBlobs.some((b) => b.hash === hash)) {
+            uploadedBlobs.unshift({ hash, label, size: bytes.byteLength });
+          }
+          renderUploadedChips();
+
+          status.className = "msg ok";
+          status.textContent = `✓ Uploaded ${label} (${bytes.byteLength} B) → ${hash}`;
+          document.getElementById("sha256-input").value = hash;
+
+          // Refresh the filter automatically and run the lookup!
+          await downloadFilter();
+          testHash();
+        } catch (err) {
+          status.className = "msg err";
+          status.textContent = `✗ Upload failed: ${err.message}`;
+        }
+      }
+
+      function uploadTextBlob() {
+        const text = document.getElementById("upload-text").value;
+        const bytes = new TextEncoder().encode(text);
+        uploadBytes(bytes, "text/plain; charset=utf-8", text.slice(0, 24) || "(empty)");
+      }
+
+      function uploadRandomBlob() {
+        const bytes = new Uint8Array(64);
+        crypto.getRandomValues(bytes);
+        uploadBytes(bytes, "application/octet-stream", `random-${bytes[0].toString(16)}`);
+      }
+
+      async function uploadFileBlob() {
+        const input = document.getElementById("upload-file");
+        const file = input.files && input.files[0];
+        if (!file) {
+          const status = document.getElementById("upload-status");
+          status.className = "msg err";
+          status.textContent = "Please choose a file first.";
+          return;
+        }
+        const bytes = new Uint8Array(await file.arrayBuffer());
+        await uploadBytes(bytes, file.type || "application/octet-stream", file.name);
+      }
+
+      function renderUploadedChips() {
+        const container = document.getElementById("uploaded-chips");
+        container.innerHTML = "";
+        for (const item of uploadedBlobs) {
+          const btn = document.createElement("button");
+          btn.className = "chip";
+          btn.type = "button";
+          btn.title = item.hash;
+          btn.textContent = `${item.label} (${item.hash.slice(0, 12)}…)`;
+          btn.onclick = () => {
+            document.getElementById("sha256-input").value = item.hash;
+            if (activeFilter) testHash();
+          };
+          container.appendChild(btn);
+        }
+      }
+
+      async function downloadFilter() {
+        const url = filterEndpointUrl();
+        const status = document.getElementById("filter-status");
+        const statsDiv = document.getElementById("filter-stats");
+        const testBtn = document.getElementById("test-btn");
+        const randBtn = document.getElementById("rand-hash-btn");
+        const downloadBtn = document.getElementById("download-btn");
+
+        status.className = "msg muted";
+        status.textContent = `Downloading binary filter from ${url}...`;
+        downloadBtn.disabled = true;
+
+        try {
+          const t0 = performance.now();
+          const response = await fetch(url, {
+            headers: { Accept: "application/octet-stream" },
+            cache: "no-store",
+          });
           if (!response.ok) {
             throw new Error(`HTTP ${response.status}: ${response.statusText}`);
           }
 
-          const data = await response.json();
-          this.filterData = data;
-          this.filterType = data.type;
-
-          // Pre-deserialize if it's a binary-fuse-16 filter
-          if (this.filterType === 'binary-fuse-16' && data.filter) {
-            try {
-              this.deserializedFilter = this._deserializeBinaryFuse16(data.filter);
-              console.log('Successfully deserialized filter:', this.deserializedFilter);
-            } catch (e) {
-              console.error('Failed to deserialize filter:', e);
-              console.error('Stack trace:', e.stack);
-              this.deserializedFilter = null;
-            }
+          const contentType = response.headers.get("content-type") || "";
+          if (!contentType.includes("application/octet-stream")) {
+            throw new Error(
+              `Expected application/octet-stream (BFF\\0 v1), got "${contentType}"`
+            );
           }
 
-          return data;
-        }
+          const buffer = await response.arrayBuffer();
+          const filter = new BinaryFuseFilter(buffer);
+          const elapsedMs = (performance.now() - t0).toFixed(1);
 
-        /**
-         * Test if a SHA-256 hash exists in the filter (client-side)
-         * @param {string} hash - 64-character hex SHA-256 hash
-         * @returns {boolean|null} True if hash may exist, false if definitely doesn't exist, null if can't test
-         */
-        testHash(hash) {
-          if (!this.deserializedFilter) {
-            return null;
-          }
-
-          if (!this._validateSha256(hash)) {
-            throw new Error('Invalid SHA256 hash format');
-          }
-
-          const hashU64 = this._sha256ToU64(hash);
-          return this._testBinaryFuse16(this.deserializedFilter, hashU64);
-        }
-
-
-        /**
-         * Validate SHA-256 hash format
-         * @private
-         */
-        _validateSha256(hash) {
-          return hash.length === 64 && /^[0-9a-f]{64}$/i.test(hash);
-        }
-
-        /**
-         * Convert SHA-256 hex string to u64 fingerprint (first 16 hex chars, big-endian)
-         * @private
-         */
-        _sha256ToU64(hex) {
-          const bytes = [];
-          for (let i = 0; i < 16; i += 2) {
-            bytes.push(parseInt(hex.substr(i, 2), 16));
-          }
-
-          // Convert to u64 big-endian
-          let result = 0n;
-          for (let i = 0; i < 8; i++) {
-            result = (result << 8n) | BigInt(bytes[i]);
-          }
-          return result;
-        }
-
-        /**
-         * MurmurHash3 mix64 finalization (matches Rust xorf implementation)
-         * @private
-         */
-        _murmur3Mix64(k) {
-          k = BigInt.asUintN(64, k);
-          k ^= k >> 33n;
-          k = BigInt.asUintN(64, k * 0xff51afd7ed558ccdn);
-          k ^= k >> 33n;
-          k = BigInt.asUintN(64, k * 0xc4ceb9fe1a85ec53n);
-          k ^= k >> 33n;
-          return k;
-        }
-
-        /**
-         * Mix function (matches Rust xorf implementation)
-         * @private
-         */
-        _mix(key, seed) {
-          // Add with wrapping
-          const sum = BigInt.asUintN(64, BigInt(key) + BigInt(seed));
-          return this._murmur3Mix64(sum);
-        }
-
-        /**
-         * Fingerprint function (matches Rust xorf implementation)
-         * @private
-         */
-        _fingerprint(hash) {
-          return hash ^ (hash >> 32n);
-        }
-
-        /**
-         * Hash of hash function (matches Rust xorf implementation)
-         * @private
-         */
-        _hashOfHash(hash, segmentLength, segmentLengthMask, segmentCountLength) {
-          // Compute hi = (hash * segment_count_length) >> 64
-          const product = hash * BigInt(segmentCountLength);
-          const hi = product >> 64n;
-          const h0 = Number(BigInt.asUintN(32, hi));
-
-          let h1 = h0 + segmentLength;
-          let h2 = h1 + segmentLength;
-
-          h1 ^= Number((hash >> 18n) & BigInt(segmentLengthMask));
-          h2 ^= Number(hash & BigInt(segmentLengthMask));
-
-          return [h0, h1, h2];
-        }
-
-        /**
-         * Deserialize binary fuse filter from base64 (MessagePack format)
-         * @private
-         */
-        _deserializeBinaryFuse16(base64Data) {
-          const binaryString = atob(base64Data);
-          const bytes = new Uint8Array(binaryString.length);
-          for (let i = 0; i < binaryString.length; i++) {
-            bytes[i] = binaryString.charCodeAt(i);
-          }
-
-          // MessagePack deserialization with BigInt support
-          // The Rust struct is serialized as a tuple/array with 5 elements:
-          // [seed (u64), segment_length (u32), segment_length_mask (u32),
-          //  segment_count_length (u32), fingerprints (Vec<u16>)]
-
-          console.log('Bytes length:', bytes.length);
-          console.log('First 20 bytes:', Array.from(bytes.slice(0, 20)).map(b => '0x' + b.toString(16).padStart(2, '0')).join(' '));
-
-          // Decode using MessagePack
-          // NOTE: Do NOT use useBigInt64: true in browser - it has issues with the UMD build
-          // The seed will be decoded as a number (which might lose precision for large values)
-          // but we'll convert it to BigInt manually
-          const data = MessagePack.decode(bytes);
-
-          console.log('Decoded data:', data);
-          console.log('Seed type:', typeof data[0]);
-          console.log('Seed value:', data[0]);
-
-          // data should be an array: [seed, segment_length, segment_length_mask, segment_count_length, fingerprints]
-          // Convert seed to BigInt (it may be a number or already a BigInt or a string)
-          let seed;
-          if (typeof data[0] === 'bigint') {
-            seed = data[0];
-          } else if (typeof data[0] === 'string') {
-            seed = BigInt(data[0]);
-          } else if (typeof data[0] === 'number') {
-            // For numbers, we need to handle large integers carefully
-            // If the number is within safe integer range, convert directly
-            // Otherwise, this might lose precision - but MessagePack should preserve it
-            seed = BigInt(Math.floor(data[0]));
-          } else {
-            throw new Error(`Unexpected seed type: ${typeof data[0]}`);
-          }
-
-          return {
-            seed: seed,
-            segmentLength: data[1],
-            segmentLengthMask: data[2],
-            segmentCountLength: data[3],
-            fingerprints: data[4]
+          activeFilter = filter;
+          activeMeta = {
+            etag: response.headers.get("etag") || "none",
+            lastModified: response.headers.get("last-modified") || "—",
+            elapsedMs,
           };
-        }
+          lastTrace = null;
 
-        /**
-         * Test if hash is in binary fuse filter (matches Rust xorf implementation)
-         * @private
-         */
-        _testBinaryFuse16(filter, hashU64) {
-          const { seed, segmentLength, segmentLengthMask, segmentCountLength, fingerprints } = filter;
+          status.className = "msg ok";
+          status.textContent = `✓ Downloaded & validated ${filter.byteLength} bytes in ${elapsedMs} ms`;
 
-          // Step 1: Mix the key with seed
-          const hash = this._mix(hashU64, seed);
+          statsDiv.style.display = "grid";
+          statsDiv.innerHTML = `
+            <div class="stat"><div class="k">Format</div><div class="v">BFF\\0 v${filter.version}</div></div>
+            <div class="stat"><div class="k">Variant</div><div class="v">Binary Fuse ${filter.bits}</div></div>
+            <div class="stat"><div class="k">Fingerprint Slots</div><div class="v">${filter.fingerprintCount}</div></div>
+            <div class="stat"><div class="k">Wire Size</div><div class="v">${filter.byteLength} B</div></div>
+            <div class="stat"><div class="k">Snapshot Time</div><div class="v" style="font-size:0.78rem">${activeMeta.lastModified}</div></div>
+            <div class="stat"><div class="k">ETag</div><div class="v" style="font-size:0.78rem">${activeMeta.etag}</div></div>
+          `;
 
-          // Step 2: Compute fingerprint
-          let f = Number(BigInt.asUintN(16, this._fingerprint(hash)));
-
-          // Step 3: Compute three hash positions
-          const [h0, h1, h2] = this._hashOfHash(hash, segmentLength, segmentLengthMask, segmentCountLength);
-
-          // Step 4: XOR fingerprints at all three positions
-          f ^= fingerprints[h0];
-          f ^= fingerprints[h1];
-          f ^= fingerprints[h2];
-
-          // Step 5: Check if result is zero
-          return (f & 0xFFFF) === 0;
-        }
-      }
-
-      // UI integration code
-      const binaryFuseFilter = new BinaryFuseFilter();
-
-      async function downloadFilter() {
-        const url = document.getElementById('filter-url').value.trim();
-        const resultDiv = document.getElementById('filter-result');
-        const testBtn = document.getElementById('test-btn');
-        const downloadBtn = document.getElementById('download-btn');
-
-        if (!url) {
-          resultDiv.innerHTML = '<div class="error">Please enter a URL</div>';
-          return;
-        }
-
-        resultDiv.innerHTML = '<div class="loading">Downloading filter...</div>';
-        downloadBtn.disabled = true;
-        testBtn.disabled = true;
-
-        try {
-          const data = await binaryFuseFilter.download(url);
-
-          resultDiv.innerHTML = `<div class="result">
-<div class="success">✓ Filter downloaded successfully</div>
-<pre>${JSON.stringify(data, null, 2)}</pre>
-</div>`;
-
+          renderDissector(filter, null);
           testBtn.disabled = false;
+          randBtn.disabled = false;
         } catch (error) {
-          resultDiv.innerHTML = `<div class="error">✗ Error: ${error.message}</div>`;
+          activeFilter = null;
+          activeMeta = null;
+          status.className = "msg err";
+          status.textContent = `✗ Error: ${error.message}`;
+          statsDiv.style.display = "none";
+          document.getElementById("dissector-card").style.display = "none";
           testBtn.disabled = true;
+          randBtn.disabled = true;
         } finally {
           downloadBtn.disabled = false;
         }
       }
 
-      async function testHash() {
-        const hash = document.getElementById('sha256-input').value.trim().toLowerCase();
-        const resultDiv = document.getElementById('test-result');
-        const url = document.getElementById('filter-url').value.trim();
+      function renderDissector(filter, trace) {
+        const card = document.getElementById("dissector-card");
+        card.style.display = "block";
 
-        if (!hash) {
-          resultDiv.innerHTML = '<div class="error">Please enter a SHA256 hash</div>';
+        const fields = [
+          {
+            name: "magic",
+            cls: "f-magic",
+            color: "#ff4985",
+            start: 0,
+            len: 4,
+            type: "[u8; 4]",
+            val: '"BFF\\0"',
+            desc: "Identifies the Blossom Binary Fuse Filter wire format",
+          },
+          {
+            name: "version",
+            cls: "f-ver",
+            color: "#38bdf8",
+            start: 4,
+            len: 1,
+            type: "u8",
+            val: String(filter.version),
+            desc: "Wire format version (v1)",
+          },
+          {
+            name: "fingerprint_bits",
+            cls: "f-bits",
+            color: "#4ade80",
+            start: 5,
+            len: 1,
+            type: "u8",
+            val: "16 (2 B/slot)",
+            desc: "Bit width per fingerprint (fixed to 16 in v1)",
+          },
+          {
+            name: "flags",
+            cls: "f-flags",
+            color: "#94a3b8",
+            start: 6,
+            len: 2,
+            type: "u16 LE",
+            val: hexPad(filter.flags, 4),
+            desc: "Reserved bitfield (must be 0 in v1)",
+          },
+          {
+            name: "seed",
+            cls: "f-seed",
+            color: "#c084fc",
+            start: 8,
+            len: 8,
+            type: "u64 LE",
+            val: hexPad(filter.seed, 16),
+            desc: "Server-chosen random seed for MurmurHash3 fmix64",
+          },
+          {
+            name: "segment_length",
+            cls: "f-segl",
+            color: "#fbbf24",
+            start: 16,
+            len: 4,
+            type: "u32 LE",
+            val: String(filter.segmentLength),
+            desc: "Slots per segment (power of two when non-empty)",
+          },
+          {
+            name: "segment_length_mask",
+            cls: "f-mask",
+            color: "#fb923c",
+            start: 20,
+            len: 4,
+            type: "u32 LE",
+            val: `${filter.segmentLengthMask} (${hexPad(filter.segmentLengthMask, 8)})`,
+            desc: "Bitmask equal to segment_length - 1",
+          },
+          {
+            name: "segment_count_length",
+            cls: "f-scl",
+            color: "#2dd4bf",
+            start: 24,
+            len: 4,
+            type: "u32 LE",
+            val: String(filter.segmentCountLength),
+            desc: "Multiplier for h0 = (u128(h) * segment_count_length) >> 64",
+          },
+          {
+            name: "fingerprint_count",
+            cls: "f-cnt",
+            color: "#818cf8",
+            start: 28,
+            len: 4,
+            type: "u32 LE",
+            val: String(filter.fingerprintCount),
+            desc: "Number of packed fingerprints following at offset 0x20",
+          },
+        ];
+
+        // 32-byte color-coded hex grid
+        const hexGrid = document.getElementById("header-hex");
+        hexGrid.innerHTML = "";
+        for (let i = 0; i < 32; i++) {
+          const f = fields.find((fld) => i >= fld.start && i < fld.start + fld.len);
+          const cell = document.createElement("div");
+          cell.className = `hex-byte ${f.cls}`;
+          cell.title = `0x${i.toString(16).padStart(2, "0")} — ${f.name} (${f.type}): ${f.val}`;
+          cell.innerHTML = `<span class="off">${i
+            .toString(16)
+            .padStart(2, "0")}</span>${filter.bytes[i].toString(16).padStart(2, "0")}`;
+          hexGrid.appendChild(cell);
+        }
+
+        // Field table
+        const tbody = document.getElementById("header-table");
+        tbody.innerHTML = fields
+          .map((f) => {
+            const raw = bytesToHex(filter.bytes.slice(f.start, f.start + f.len));
+            const off =
+              f.len === 1
+                ? `0x${f.start.toString(16).padStart(2, "0")}`
+                : `0x${f.start.toString(16).padStart(2, "0")}..0x${(f.start + f.len)
+                    .toString(16)
+                    .padStart(2, "0")}`;
+            return `<tr>
+              <td class="mono"><span class="swatch" style="background:${f.color}"></span>${f.name}</td>
+              <td class="mono">${off}</td>
+              <td class="mono">${f.type}</td>
+              <td class="mono">${raw}</td>
+              <td class="mono">${f.val}</td>
+              <td style="color:var(--muted)">${f.desc}</td>
+            </tr>`;
+          })
+          .join("");
+
+        // Fingerprint payload slots preview
+        const slotsDiv = document.getElementById("payload-slots");
+        const summary = document.getElementById("payload-summary");
+        const payloadBytes = filter.fingerprintCount * filter.elemSize;
+        summary.textContent = `${filter.fingerprintCount} slots · ${payloadBytes} bytes starting at 0x20`;
+
+        if (filter.fingerprintCount === 0) {
+          slotsDiv.innerHTML = `<div class="msg muted">Empty filter (0 payload bytes). Every lookup returns false.</div>`;
           return;
         }
 
+        const previewCount = Math.min(filter.fingerprintCount, 36);
+        const indices = new Set();
+        for (let i = 0; i < previewCount; i++) indices.add(i);
+        if (trace && !trace.empty) {
+          indices.add(trace.h0);
+          indices.add(trace.h1);
+          indices.add(trace.h2);
+        }
+        const sorted = Array.from(indices).sort((a, b) => a - b);
+        const hexWidth = filter.bits / 4;
+
+        slotsDiv.innerHTML = sorted
+          .map((idx) => {
+            const val = filter.readFingerprint(idx);
+            const raw = bytesToHex(filter.readFingerprintRawBytes(idx));
+            const off = 32 + idx * filter.elemSize;
+            let hitClass = "";
+            let tag = "";
+            if (trace && !trace.empty) {
+              if (idx === trace.h0) {
+                hitClass = "hit-h0";
+                tag = " [h0]";
+              } else if (idx === trace.h1) {
+                hitClass = "hit-h1";
+                tag = " [h1]";
+              } else if (idx === trace.h2) {
+                hitClass = "hit-h2";
+                tag = " [h2]";
+              }
+            }
+            return `<div class="slot ${hitClass}">
+              <div class="idx">#${idx}${tag} · @0x${off.toString(16)}</div>
+              <div class="val">${hexPad(val, hexWidth)}</div>
+              <div class="raw">LE: ${raw}</div>
+            </div>`;
+          })
+          .join("");
+      }
+
+      function testRandomAbsentHash() {
+        const bytes = new Uint8Array(32);
+        crypto.getRandomValues(bytes);
+        document.getElementById("sha256-input").value = bytesToHex(bytes, "");
+        testHash();
+      }
+
+      function testHash() {
+        const hash = document.getElementById("sha256-input").value.trim().toLowerCase();
+        const resultDiv = document.getElementById("test-result");
+
+        if (!activeFilter) {
+          resultDiv.innerHTML = '<div class="msg err">Please download a filter first.</div>';
+          return;
+        }
         if (hash.length !== 64 || !/^[0-9a-f]{64}$/.test(hash)) {
-          resultDiv.innerHTML = '<div class="error">Invalid SHA256 hash (must be 64 hex characters)</div>';
+          resultDiv.innerHTML =
+            '<div class="msg err">Invalid SHA-256 hash (must be 64 hex characters).</div>';
           return;
         }
-
-        if (!binaryFuseFilter.filterData) {
-          resultDiv.innerHTML = '<div class="error">Please download a filter first</div>';
-          return;
-        }
-
-        resultDiv.innerHTML = '<div class="loading">Testing hash against filter...</div>';
 
         try {
-          // Client-side check only
-          const result = binaryFuseFilter.testHash(hash);
+          const trace = activeFilter.evaluateWithTrace(hash);
+          lastTrace = trace;
+          renderDissector(activeFilter, trace);
 
-          if (result === null) {
-            resultDiv.innerHTML = '<div class="error">Cannot test hash (filter not available or unsupported type)</div>';
+          if (trace.empty) {
+            resultDiv.innerHTML = `
+              <div class="verdict miss">
+                <span>✗ DEFINITELY ABSENT — empty filter (fingerprint_count = 0)</span>
+              </div>`;
             return;
           }
 
-          if (result) {
-            const downloadUrl = url.replace('/filter', `/${hash}`);
-            resultDiv.innerHTML = `<div class="result">
-<div class="success">✓ Hash found in filter!</div>
-<div>Hash: <code>${hash}</code></div>
-<div>Count: ${binaryFuseFilter.filterData.count} blobs</div>
-<div>Type: ${binaryFuseFilter.filterData.type}</div>
-<div style="margin-top: 10px;">
-  <a href="${downloadUrl}" class="link" target="_blank">→ Download: ${downloadUrl}</a>
-</div>
-</div>`;
-          } else {
-            resultDiv.innerHTML = `<div class="result">
-<div class="failure">✗ Hash NOT found in filter</div>
-<div>Hash: <code>${hash}</code></div>
-<div>Count: ${binaryFuseFilter.filterData.count} blobs</div>
-<div>Type: ${binaryFuseFilter.filterData.type}</div>
-</div>`;
-          }
+          const w = activeFilter.bits / 4;
+          const off0 = 32 + trace.h0 * activeFilter.elemSize;
+          const off1 = 32 + trace.h1 * activeFilter.elemSize;
+          const off2 = 32 + trace.h2 * activeFilter.elemSize;
+          const downloadUrl = blobDownloadUrl(hash);
+
+          const verdictHtml = trace.match
+            ? `<div class="verdict match">
+                 <span>✓ MAYBE PRESENT in snapshot (verify with HEAD when completeness matters)</span>
+                 <a href="${downloadUrl}" target="_blank">→ GET ${downloadUrl}</a>
+               </div>`
+            : `<div class="verdict miss">
+                 <span>✗ DEFINITELY ABSENT from this snapshot</span>
+               </div>`;
+
+          resultDiv.innerHTML = `
+            ${verdictHtml}
+            <div class="trace">
+              <div class="trace-step">
+                <div class="step-title">Step 1 · SHA-256 prefix → 64-bit LE key</div>
+                digest[0..8] = ${bytesToHex(trace.prefixBytes)} → key = ${hexPad(trace.key, 16)}
+              </div>
+              <div class="trace-step">
+                <div class="step-title">Step 2 · MurmurHash3 fmix64((key + seed) mod 2^64)</div>
+                seed = ${hexPad(activeFilter.seed, 16)} → h = ${hexPad(trace.h, 16)}
+              </div>
+              <div class="trace-step">
+                <div class="step-title">Step 3 · Expected ${activeFilter.bits}-bit fingerprint</div>
+                fp = (h ^ (h &gt;&gt; 32)) &amp; ${hexPad(activeFilter.bits === 32 ? 0xffffffff : (1 << activeFilter.bits) - 1, w)} = <strong>${hexPad(trace.fp, w)}</strong>
+              </div>
+              <div class="trace-step">
+                <div class="step-title">Step 4 · Three slot indices &amp; raw LE reads</div>
+                h0 = ${trace.h0} (@0x${off0.toString(16)}, LE: ${bytesToHex(trace.raw0)}) → v0 = ${hexPad(trace.v0, w)}<br/>
+                h1 = ${trace.h1} (@0x${off1.toString(16)}, LE: ${bytesToHex(trace.raw1)}) → v1 = ${hexPad(trace.v1, w)}<br/>
+                h2 = ${trace.h2} (@0x${off2.toString(16)}, LE: ${bytesToHex(trace.raw2)}) → v2 = ${hexPad(trace.v2, w)}
+              </div>
+              <div class="trace-step">
+                <div class="step-title">Step 5 · XOR comparison</div>
+                ${hexPad(trace.v0, w)} ^ ${hexPad(trace.v1, w)} ^ ${hexPad(trace.v2, w)} = <strong>${hexPad(trace.xor, w)}</strong>
+                ${trace.match ? "==" : "!="} <strong>${hexPad(trace.fp, w)}</strong> → <strong>${trace.match}</strong>
+              </div>
+            </div>`;
         } catch (error) {
-          resultDiv.innerHTML = `<div class="error">✗ Error: ${error.message}</div>`;
+          resultDiv.innerHTML = `<div class="msg err">✗ Error: ${error.message}</div>`;
         }
       }
 
-      // Allow Enter key to submit
-      document.getElementById('filter-url').addEventListener('keypress', function(e) {
-        if (e.key === 'Enter') downloadFilter();
+      document.getElementById("server-url").addEventListener("keypress", (e) => {
+        if (e.key === "Enter") downloadFilter();
+      });
+      document.getElementById("sha256-input").addEventListener("keypress", (e) => {
+        if (e.key === "Enter") testHash();
       });
 
-      document.getElementById('sha256-input').addEventListener('keypress', function(e) {
-        if (e.key === 'Enter') testHash();
+      // Default to current server origin (or ?server= query param) and auto-load /filter.
+      window.addEventListener("DOMContentLoaded", () => {
+        const params = new URLSearchParams(window.location.search);
+        const paramServer = params.get("server");
+        const input = document.getElementById("server-url");
+        if (paramServer) {
+          input.value = paramServer;
+        } else if (window.location.origin && window.location.origin !== "null") {
+          input.value = window.location.origin;
+        } else {
+          input.value = "http://127.0.0.1:3030";
+        }
+        downloadFilter();
       });
     </script>
   </body>

@@ -216,11 +216,10 @@ pub struct FileMetadata {
 pub struct CachedFilter {
     /// `BlobIndex` generation this was built from.
     pub generation: u64,
-    /// Bloom's false-positive rate is request-controlled, so it is part of the
-    /// cache key. Stored as raw bits because `f64` is not `Eq`.
-    pub fp_rate_bits: u64,
     pub body: bytes::Bytes,
     pub etag: String,
+    /// HTTP-date (`IMF-fixdate`) recording when this snapshot was built.
+    pub last_modified: String,
 }
 
 #[derive(Clone)]
@@ -292,8 +291,6 @@ pub struct AppState {
     pub failed_upstream_lookups: Arc<RwLock<HashMap<String, Instant>>>,
     pub blossom_server_lists: Arc<RwLock<HashMap<PublicKey, (Vec<String>, Instant)>>>,
     pub blossom_server_list_cache_ttl: std::time::Duration,
-    /// Filter algorithm: "bloom", "binary-fuse-8", "binary-fuse-16", or "binary-fuse-32"
-    pub filter_algorithm: String,
     // Prometheus metrics
     pub metrics: Metrics,
     /// Action to take when a blob is reported (quarantine or delete)

@@ -37,7 +37,7 @@ features:
     details: Blobs missing locally are fetched from configured upstream servers or client hints, then proxied, redirected or cached.
   - icon: 🛠️
     title: Operations ready
-    details: Prometheus metrics, BUD-11 hash filter, report quarantine, static file serving, config editor and built-in TLS.
+    details: Prometheus metrics, Binary Fuse hash filter, report quarantine, static file serving, config editor and built-in TLS.
   - icon: 🦀
     title: Embeddable
     details: A Rust library — merge the Blossom routes into your own Axum 0.8 application and keep your own homepage, auth and shutdown policy.

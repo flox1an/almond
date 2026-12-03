@@ -24,7 +24,7 @@ Almond pages and diagnostics:
 | `GET /` | Homepage |
 | `GET /favicon.ico` | Almond favicon; disabled together with the homepage |
 | `GET /config` | Config editor |
-| `GET /filter` | BUD-11 filter over all stored hashes |
+| `GET /filter` | [Binary Fuse 16 filter](/blossom/filter-spec) over all stored hashes |
 | `GET /metrics` | Prometheus metrics; requires `Authorization: Bearer <ALMOND_METRICS_TOKEN>` |
 | `GET /admin/wallet` | Operator wallet balance; requires admin NIP-98 authorization |
 | `POST /admin/withdraw`, `GET /admin/withdraw/<request-id>`, `POST /admin/withdraw/<request-id>/reclaim` | Export, inspect or reclaim operator Cashu; require admin NIP-98 authorization |
@@ -133,8 +133,8 @@ The same range and conditional rules apply, with these differences:
 - Report-quarantined hashes cannot be re-uploaded.
 
 **`/filter`** is rendered once per index change and served from cache, so it also
-carries an `ETag` and answers `If-None-Match` with `304`. Its `timestamp` field is
-the render time rather than the request time, which keeps the body byte-stable.
+carries an `ETag` and answers `If-None-Match` with `304`. `Last-Modified` is the
+render time rather than the request time.
 
 **Reports.** Every accepted report is persisted as
 `ALMOND_STORAGE_PATH/reports/<event-id>.json` (signed event plus `status`, `mode`,

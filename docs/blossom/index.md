@@ -30,7 +30,6 @@ Deviations from the spec text are documented in detail under
 | Extension | Description |
 |---|---|
 | [Chunked uploads](/blossom/chunked-upload) | Resumable `PATCH /upload` in parts |
-| [Blob discovery filter](/blossom/filter) | `GET /filter` lets clients check existence locally with Binary Fuse filters, without revealing hashes |
-| [Filter JS decoding](/blossom/filter-js-spec) | How clients decode and query the `/filter` response |
+| [Blob discovery filter](/blossom/filter-spec) | `GET /filter` lets clients check existence locally with a Binary Fuse 16 filter, without revealing hashes |
 | `X-Expiration` | Lets a client shorten its own upload's lifetime |
 | [Local Blossom Cache](/deployment/local-cache) | Implements the upstream [local cache](https://github.com/hzrd149/blossom/blob/master/implementations/local-blossom-cache.md) profile |

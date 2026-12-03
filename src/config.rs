@@ -308,9 +308,6 @@ pub struct Config {
     /// Cache lifetime of an author's Blossom server list
     #[arg(long, value_name = "DURATION", default_value = "24h", value_parser = parse_duration)]
     pub server_list_cache_ttl: Duration,
-    /// BUD-11 filter algorithm
-    #[arg(long, value_name = "ALGORITHM", default_value = "binary-fuse-16", value_parser = ["bloom", "binary-fuse-8", "binary-fuse-16", "binary-fuse-32"])]
-    pub filter_algorithm: String,
     /// DVM kinds admitted by dvm access mode; required when upload or mirror access is dvm
     #[arg(long, value_name = "KIND", value_delimiter = ',', value_parser = trimmed::<u16>)]
     pub dvm_kinds: Vec<u16>,
@@ -621,7 +618,6 @@ const LEGACY: &[(&str, &str, Legacy)] = &[
         "SERVER_LIST_CACHE_TTL",
         Legacy::Unit("h"),
     ),
-    ("FILTER_ALGORITHM", "FILTER_ALGORITHM", Legacy::Same),
     ("DVM_ALLOWED_KINDS", "DVM_KINDS", Legacy::Same),
     ("DVM_RELAYS", "DVM_RELAYS", Legacy::Same),
     (
@@ -857,7 +853,6 @@ mod tests {
             ("ALMOND_UPLOAD_ACCESS", "pubic"),
             ("ALMOND_UPSTREAM_MODE", "redirekt"),
             ("ALMOND_REPORT_ACTION", "nuke"),
-            ("ALMOND_FILTER_ALGORITHM", "xor"),
             ("ALMOND_LIST_ENABLED", "flase"),
             ("ALMOND_ALLOWED_NPUBS", "not-an-npub"),
             ("ALMOND_BIND_ADDR", "localhost:3000"),

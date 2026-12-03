@@ -1,76 +1,51 @@
-/// Binary to inspect the serialization format of `BinaryFuse16`
-/// Usage: cargo run --bin `inspect_filter`
-use base64::Engine;
-use xorf::{BinaryFuse16, Filter};
+/// Binary to inspect the `BFF\0` v1 wire format of a 16-bit Binary Fuse filter.
+/// Usage: `cargo run --bin inspect_filter`
+use almond::services::binary_fuse::{sha256_hex_to_key, BinaryFuseFilter, FINGERPRINT_BITS};
 
 fn main() {
-    // Create a simple test filter with known values
-    let test_hashes = [
-        "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
-        "5891b5b522d5df086d0ff0b110fbd9d21bb4fc7163af34d08286a2e846f6be03",
+    let test_hashes = vec![
+        "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855".to_string(),
+        "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824".to_string(),
     ];
 
-    // Convert to u64 fingerprints (using same logic as server)
-    let fingerprints: Vec<u64> = test_hashes.iter().map(|hex| sha256_to_u64(hex)).collect();
-
-    println!("Test fingerprints:");
-    for (i, fp) in fingerprints.iter().enumerate() {
-        println!("  [{}] 0x{:016x} ({})", i, fp, fp);
+    println!("Input SHA-256 keys (first 8 bytes, Little-Endian u64):");
+    for (i, hash) in test_hashes.iter().enumerate() {
+        let key = sha256_hex_to_key(hash).expect("valid sha256");
+        println!("  [{i}] {hash} -> 0x{key:016x}");
     }
 
-    // Build filter
-    let filter = BinaryFuse16::try_from(&fingerprints).expect("Failed to build filter");
+    let filter =
+        BinaryFuseFilter::build_from_hex_hashes(&test_hashes).expect("Failed to build filter");
+    let wire = filter.to_bytes().expect("Failed to encode filter");
+    let decoded = BinaryFuseFilter::from_bytes(&wire).expect("Failed to decode filter");
 
-    // Test contains
-    println!("\nFilter contains test:");
-    for (i, fp) in fingerprints.iter().enumerate() {
-        println!("  [{}] contains: {}", i, filter.contains(fp));
-    }
+    println!("\nHeader (BFF\\0 v1):");
+    println!("  fingerprint_bits:     {FINGERPRINT_BITS}");
+    println!("  seed:                 0x{:016x}", decoded.seed);
+    println!("  segment_length:       {}", decoded.segment_length);
+    println!("  segment_length_mask:  {}", decoded.segment_length_mask);
+    println!("  segment_count_length: {}", decoded.segment_count_length);
+    println!("  fingerprint_count:    {}", decoded.fingerprints.len());
 
-    // Serialize with MessagePack
-    let serialized = rmp_serde::to_vec(&filter).expect("Failed to serialize");
-
-    println!("\nSerialized filter:");
-    println!("  Length: {} bytes", serialized.len());
-    println!("  Hex dump (first 100 bytes):");
-    for (i, chunk) in serialized.chunks(16).take(7).enumerate() {
-        print!("    {:04x}: ", i * 16);
+    println!("\nWire payload ({} bytes):", wire.len());
+    for (i, chunk) in wire.chunks(16).take(8).enumerate() {
+        print!("  {:04x}: ", i * 16);
         for byte in chunk {
-            print!("{:02x} ", byte);
-        }
-        // ASCII representation
-        print!(" | ");
-        for byte in chunk {
-            if *byte >= 32 && *byte < 127 {
-                print!("{}", *byte as char);
-            } else {
-                print!(".");
-            }
+            print!("{byte:02x} ");
         }
         println!();
     }
 
-    // Try to inspect internal structure
-    println!("\nInternal structure analysis:");
-    println!("  Filter len: {}", filter.len());
-
-    // Base64 encode (like the server does)
-    let b64 = base64::engine::general_purpose::STANDARD.encode(&serialized);
-    println!("\nBase64 encoded:");
-    println!("  {}", b64);
-}
-
-fn sha256_to_u64(hex: &str) -> u64 {
-    let bytes: Vec<u8> = (0..16)
-        .step_by(2)
-        .filter_map(|i| u8::from_str_radix(&hex[i..i + 2], 16).ok())
-        .collect();
-
-    if bytes.len() >= 8 {
-        u64::from_be_bytes([
-            bytes[0], bytes[1], bytes[2], bytes[3], bytes[4], bytes[5], bytes[6], bytes[7],
-        ])
-    } else {
-        0
+    println!("\nRound-trip contains checks:");
+    for hash in &test_hashes {
+        println!(
+            "  {hash}: {}",
+            decoded.contains_hex(hash).expect("contains")
+        );
     }
+    let absent = "486ea46224d1bb4fb680f34f7c9ad96a8f24ec88be73ea8e5a6c65260e9cb8a7";
+    println!(
+        "  {absent} (absent): {}",
+        decoded.contains_hex(absent).expect("contains")
+    );
 }

@@ -13,7 +13,7 @@ use crate::models::AppState;
 /// price headers are exposed so a payment-preflight client can read them;
 /// `Sunset` carries a blob's announced expiry.
 static CORS_EXPOSE: HeaderValue = HeaderValue::from_static(
-    "Content-Length, Allow, X-Cashu, X-Price-Per-MB, X-Price-Unit, X-Accepted-Mints, X-Reason, Sunset",
+    "Content-Length, Allow, ETag, Last-Modified, X-Cashu, X-Price-Per-MB, X-Price-Unit, X-Accepted-Mints, X-Reason, Sunset",
 );
 
 /// Almond's own administrative surface, held apart from the Blossom endpoints

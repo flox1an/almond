@@ -583,8 +583,6 @@ pub async fn build_state(
         cfg.server_list_cache_ttl.as_secs()
     );
 
-    info!("⚙️ Filter algorithm: {}", cfg.filter_algorithm);
-
     info!(
         "⚙️ Access - Upload: {}, Mirror: {}, List: {}, CustomOrigin: {}, Homepage: {}, Report: {}",
         cfg.upload_access.as_str(),
@@ -668,7 +666,6 @@ pub async fn build_state(
         failed_upstream_lookups: Arc::new(RwLock::new(HashMap::new())),
         blossom_server_lists: Arc::new(RwLock::new(HashMap::new())),
         blossom_server_list_cache_ttl: cfg.server_list_cache_ttl,
-        filter_algorithm: cfg.filter_algorithm.clone(),
         metrics,
         report_action: cfg.report_action,
         feature_report_enabled: cfg.report_access,

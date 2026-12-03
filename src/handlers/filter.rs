@@ -1,239 +1,27 @@
 use axum::{
-    extract::{Query, State},
+    extract::State,
     http::{header, HeaderMap, StatusCode},
     response::Response,
 };
-use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
-use bloomfilter::Bloom;
 use bytes::Bytes;
 use chrono::Utc;
-use rmp::encode;
-use serde::Deserialize;
 use sha2::{Digest, Sha256};
-use xorf::{BinaryFuse16, BinaryFuse32, BinaryFuse8};
 
 use crate::models::{AppState, CachedFilter};
+use crate::services::binary_fuse::BinaryFuseFilter;
 
-#[derive(Deserialize)]
-pub struct FilterQuery {
-    /// False positive rate for bloom filter (default ~0.01)
-    pub fp: Option<f64>,
-}
-
-/// Convert a SHA-256 hex string (64 chars) to a u64 fingerprint
-/// Takes the first 16 hex characters (8 bytes) and interprets as big-endian u64
-fn sha256_to_u64(hex: &str) -> u64 {
-    let bytes: Vec<u8> = (0..16)
-        .step_by(2)
-        .filter_map(|i| u8::from_str_radix(&hex[i..i + 2], 16).ok())
-        .collect();
-
-    if bytes.len() >= 8 {
-        u64::from_be_bytes([
-            bytes[0], bytes[1], bytes[2], bytes[3], bytes[4], bytes[5], bytes[6], bytes[7],
-        ])
-    } else {
-        0
-    }
-}
-
-/// Serialize `BinaryFuse` filter as `MessagePack` array instead of struct
-/// The JavaScript expects: [seed, `segment_length`, `segment_length_mask`, `segment_count_length`, fingerprints]
-fn serialize_binary_fuse_as_array<T>(filter: &T) -> Result<Vec<u8>, String>
-where
-    T: serde::Serialize,
-{
-    // First serialize to JSON to extract fields
-    let json_value =
-        serde_json::to_value(filter).map_err(|e| format!("Failed to serialize to JSON: {}", e))?;
-
-    let obj = json_value
-        .as_object()
-        .ok_or_else(|| "Expected object".to_string())?;
-
-    let seed = obj
-        .get("seed")
-        .and_then(serde_json::Value::as_u64)
-        .ok_or_else(|| "Missing or invalid seed".to_string())?;
-
-    let segment_length =
-        obj.get("segment_length")
-            .and_then(serde_json::Value::as_u64)
-            .ok_or_else(|| "Missing or invalid segment_length".to_string())? as u32;
-
-    let segment_length_mask =
-        obj.get("segment_length_mask")
-            .and_then(serde_json::Value::as_u64)
-            .ok_or_else(|| "Missing or invalid segment_length_mask".to_string())? as u32;
-
-    let segment_count_length =
-        obj.get("segment_count_length")
-            .and_then(serde_json::Value::as_u64)
-            .ok_or_else(|| "Missing or invalid segment_count_length".to_string())? as u32;
-
-    let fingerprints = obj
-        .get("fingerprints")
-        .and_then(|v| v.as_array())
-        .ok_or_else(|| "Missing or invalid fingerprints".to_string())?;
-
-    // Convert fingerprints to Vec<u16> or Vec<u8> or Vec<u32> depending on filter type
-    let fingerprint_values: Vec<u64> = fingerprints
-        .iter()
-        .filter_map(serde_json::Value::as_u64)
-        .collect();
-
-    // Manually encode as MessagePack array: [seed, segment_length, segment_length_mask, segment_count_length, fingerprints]
-    let mut buf = Vec::new();
-
-    // Write array header (5 elements)
-    encode::write_array_len(&mut buf, 5)
-        .map_err(|e| format!("Failed to write array header: {}", e))?;
-
-    // Write seed (u64)
-    encode::write_u64(&mut buf, seed).map_err(|e| format!("Failed to write seed: {}", e))?;
-
-    // Write segment_length (u32)
-    encode::write_u32(&mut buf, segment_length)
-        .map_err(|e| format!("Failed to write segment_length: {}", e))?;
-
-    // Write segment_length_mask (u32)
-    encode::write_u32(&mut buf, segment_length_mask)
-        .map_err(|e| format!("Failed to write segment_length_mask: {}", e))?;
-
-    // Write segment_count_length (u32)
-    encode::write_u32(&mut buf, segment_count_length)
-        .map_err(|e| format!("Failed to write segment_count_length: {}", e))?;
-
-    // Write fingerprints array
-    encode::write_array_len(&mut buf, fingerprint_values.len() as u32)
-        .map_err(|e| format!("Failed to write fingerprints array header: {}", e))?;
-
-    for fp in fingerprint_values {
-        // Write each fingerprint based on its size (u8, u16, or u32)
-        if u8::try_from(fp).is_ok() {
-            encode::write_u8(&mut buf, fp as u8)
-                .map_err(|e| format!("Failed to write fingerprint: {}", e))?;
-        } else if u16::try_from(fp).is_ok() {
-            encode::write_u16(&mut buf, fp as u16)
-                .map_err(|e| format!("Failed to write fingerprint: {}", e))?;
-        } else if u32::try_from(fp).is_ok() {
-            encode::write_u32(&mut buf, fp as u32)
-                .map_err(|e| format!("Failed to write fingerprint: {}", e))?;
-        } else {
-            encode::write_u64(&mut buf, fp)
-                .map_err(|e| format!("Failed to write fingerprint: {}", e))?;
-        }
-    }
-
-    Ok(buf)
-}
-
-/// Enum to hold different filter types for unified handling
-enum FilterType {
-    Bloom(Bloom<Vec<u8>>),
-    Fuse8(BinaryFuse8),
-    Fuse16(BinaryFuse16),
-    Fuse32(BinaryFuse32),
-}
-
-impl FilterType {
-    fn type_name(&self) -> &'static str {
-        match self {
-            FilterType::Bloom(_) => "bloom",
-            FilterType::Fuse8(_) => "binary-fuse-8",
-            FilterType::Fuse16(_) => "binary-fuse-16",
-            FilterType::Fuse32(_) => "binary-fuse-32",
-        }
-    }
-
-    fn serialize(&self) -> Vec<u8> {
-        match self {
-            FilterType::Bloom(bloom) => bloom.as_slice().to_vec(),
-            FilterType::Fuse8(filter) => serialize_binary_fuse_as_array(filter).unwrap_or_default(),
-            FilterType::Fuse16(filter) => {
-                serialize_binary_fuse_as_array(filter).unwrap_or_default()
-            }
-            FilterType::Fuse32(filter) => {
-                serialize_binary_fuse_as_array(filter).unwrap_or_default()
-            }
-        }
-    }
-}
-
-/// Build filter based on algorithm type
-fn build_filter(
-    algorithm: &str,
-    keys: &[String],
-    fingerprints: &[u64],
-    fp_rate: f64,
-) -> Result<FilterType, &'static str> {
-    match algorithm {
-        "bloom" => {
-            let num_items = keys.len().max(1);
-            let mut bloom: Bloom<Vec<u8>> = Bloom::new_for_fp_rate(num_items, fp_rate)
-                .map_err(|_| "failed to create bloom filter")?;
-            for key in keys {
-                bloom.set(&key.as_bytes().to_vec());
-            }
-            Ok(FilterType::Bloom(bloom))
-        }
-        "binary-fuse-8" => {
-            if fingerprints.is_empty() {
-                return Err("empty fingerprints");
-            }
-            BinaryFuse8::try_from(fingerprints)
-                .map(FilterType::Fuse8)
-                .map_err(|_| "failed to construct filter")
-        }
-        "binary-fuse-16" => {
-            if fingerprints.is_empty() {
-                return Err("empty fingerprints");
-            }
-            BinaryFuse16::try_from(fingerprints)
-                .map(FilterType::Fuse16)
-                .map_err(|_| "failed to construct filter")
-        }
-        "binary-fuse-32" => {
-            if fingerprints.is_empty() {
-                return Err("empty fingerprints");
-            }
-            BinaryFuse32::try_from(fingerprints)
-                .map(FilterType::Fuse32)
-                .map_err(|_| "failed to construct filter")
-        }
-        _ => Err("unknown algorithm"),
-    }
-}
-
-/// GET /filter - Unified filter endpoint (BUD-11)
+/// `GET /filter` - Blossom 16-bit Binary Fuse Filter endpoint (`BFF\0` v1).
 ///
-/// Returns a JSON response containing a filter of all blob hashes.
-/// The algorithm is determined by the `FILTER_ALGORITHM` env var:
-/// - "bloom": Bloom filter (configurable false positive rate via `fp` query param)
-/// - "binary-fuse-8": Binary Fuse8 filter (~0.4% false positive rate)
-/// - "binary-fuse-16": Binary Fuse16 filter (~0.0015% false positive rate), default
-/// - "binary-fuse-32": Binary Fuse32 filter (~0.00000002% false positive rate)
+/// Serves a 16-bit Binary Fuse Filter as `application/octet-stream` according to
+/// `docs/blossom/filter-spec.md`.
 pub async fn get_filter(
     State(state): State<AppState>,
-    Query(q): Query<FilterQuery>,
     headers: HeaderMap,
 ) -> Result<Response, StatusCode> {
-    let fp_rate = match q.fp {
-        None => 0.01,
-        Some(rate) if rate.is_finite() && matches!(rate, 0.001 | 0.01 | 0.1) => rate,
-        Some(_) => return Err(StatusCode::BAD_REQUEST),
-    };
-    // Binary Fuse has a fixed false-positive rate: request-controlled `fp`
-    // must not turn into an unbounded cache-key space.
-    let fp_rate_bits = if state.filter_algorithm == "bloom" {
-        fp_rate.to_bits()
-    } else {
-        0.01f64.to_bits()
-    };
     let generation = state.file_index.generation().await;
     if let Some(cached) = state.filter_cache.read().await.as_ref() {
-        if cached.generation == generation && cached.fp_rate_bits == fp_rate_bits {
-            return filter_response(&headers, &cached.etag, cached.body.clone());
+        if cached.generation == generation {
+            return filter_response(&headers, cached);
         }
     }
 
@@ -242,136 +30,159 @@ pub async fn get_filter(
     // allocating a complete filter.
     let mut cache = state.filter_cache.write().await;
     if let Some(cached) = cache.as_ref() {
-        if cached.generation == generation && cached.fp_rate_bits == fp_rate_bits {
-            return filter_response(&headers, &cached.etag, cached.body.clone());
+        if cached.generation == generation {
+            return filter_response(&headers, cached);
         }
     }
-    let rendered = render_filter(&state, fp_rate)
+    let rendered = render_filter(&state)
         .await
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-    let response = filter_response(&headers, &rendered.etag, rendered.body.clone());
+    let response = filter_response(&headers, &rendered);
     *cache = Some(rendered);
     response
 }
 
-/// Build the BUD-11 payload for the current index contents.
+/// Build the `/filter` `BFF\0` v1 wire payload for the current index contents.
 ///
 /// Walks every hash and allocates proportionally to the index, so callers must
 /// go through the generation-keyed cache rather than calling this per request.
-async fn render_filter(state: &AppState, fp_rate: f64) -> Result<CachedFilter, String> {
-    let algorithm = &state.filter_algorithm;
+async fn render_filter(state: &AppState) -> Result<CachedFilter, String> {
     let (keys, generation) = state.file_index.hash_keys().await;
-    let timestamp = Utc::now().timestamp();
-
-    let payload = if keys.is_empty() && !algorithm.starts_with("bloom") {
-        serde_json::json!({
-            "type": algorithm,
-            "timestamp": timestamp,
-            "count": 0,
-            "filter": "",
-        })
-    } else {
-        let fingerprints: Vec<u64> = keys.iter().map(|key| sha256_to_u64(key)).collect();
-        let filter = build_filter(algorithm, &keys, &fingerprints, fp_rate)?;
-
-        let mut payload = serde_json::json!({
-            "type": filter.type_name(),
-            "timestamp": timestamp,
-            "count": keys.len(),
-            "filter": BASE64.encode(filter.serialize()),
-        });
-
-        // Bloom-specific fields
-        if let FilterType::Bloom(bloom) = &filter {
-            payload["fp"] = serde_json::json!(fp_rate);
-            payload["k"] = serde_json::json!(bloom.number_of_hash_functions());
-            payload["m"] = serde_json::json!(bloom.as_slice().len() * 8);
-        }
-        payload
-    };
-
-    let body = serde_json::to_vec(&payload).map_err(|e| e.to_string())?;
-
-    // Content-derived validator. The previous ETag summed an arbitrary ten
-    // entries of a `HashMap` iteration, so it churned without the content
-    // changing and collided when it did.
+    let filter = BinaryFuseFilter::build_from_hex_hashes(&keys).map_err(|e| e.to_string())?;
+    let body = filter.to_bytes().map_err(|e| e.to_string())?;
     let etag = format!("\"{}\"", hex::encode(&Sha256::digest(&body)[..16]));
+    let last_modified = Utc::now().format("%a, %d %b %Y %H:%M:%S GMT").to_string();
 
     Ok(CachedFilter {
         generation,
-        fp_rate_bits: fp_rate.to_bits(),
         body: Bytes::from(body),
         etag,
+        last_modified,
     })
 }
 
-fn filter_response(headers: &HeaderMap, etag: &str, body: Bytes) -> Result<Response, StatusCode> {
+fn filter_response(headers: &HeaderMap, cached: &CachedFilter) -> Result<Response, StatusCode> {
     let matched = headers
         .get(header::IF_NONE_MATCH)
         .and_then(|value| value.to_str().ok())
         .is_some_and(|value| {
             value.split(',').any(|candidate| {
                 let candidate = candidate.trim();
-                candidate == "*" || candidate.trim_start_matches("W/") == etag
+                candidate == "*" || candidate.trim_start_matches("W/") == cached.etag
             })
         });
 
     if matched {
         return Response::builder()
             .status(StatusCode::NOT_MODIFIED)
-            .header(header::ETAG, etag)
-            .header(header::CACHE_CONTROL, "max-age=60")
+            .header(header::ETAG, &cached.etag)
+            .header(header::LAST_MODIFIED, &cached.last_modified)
+            .header(header::CACHE_CONTROL, "public, max-age=60")
             .body(axum::body::Body::empty())
             .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR);
     }
 
     Response::builder()
         .status(StatusCode::OK)
-        .header(header::CONTENT_TYPE, "application/json")
-        .header(header::ETAG, etag)
-        .header(header::CACHE_CONTROL, "max-age=60")
-        .body(axum::body::Body::from(body))
+        .header(header::CONTENT_TYPE, "application/octet-stream")
+        .header(header::ETAG, &cached.etag)
+        .header(header::LAST_MODIFIED, &cached.last_modified)
+        .header(header::CACHE_CONTROL, "public, max-age=60")
+        .body(axum::body::Body::from(cached.body.clone()))
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::models::{BlobOrigin, FileLocation, FileMetadata};
+    use crate::services::binary_fuse::{HEADER_LEN, MAGIC};
+    use axum::body::to_bytes;
+    use std::path::PathBuf;
 
-    #[test]
-    fn test_binary_fuse16_messagepack_serialization() {
-        // Create a simple BinaryFuse16 filter with known data
-        let keys: Vec<u64> = vec![1, 2, 3, 4, 5];
-        let filter = BinaryFuse16::try_from(&keys).expect("Failed to create filter");
+    async fn test_state() -> (AppState, PathBuf) {
+        let dir = std::env::temp_dir().join(format!("almond-filter-test-{}", uuid::Uuid::new_v4()));
+        let mut cfg = crate::config::Config::defaults();
+        cfg.storage_path = dir.clone();
+        let state = crate::build_state(&cfg).await.unwrap();
+        (state, dir)
+    }
 
-        // Serialize using our custom array-based serialization
-        let serialized = serialize_binary_fuse_as_array(&filter).expect("Failed to serialize");
+    fn dummy_meta() -> FileMetadata {
+        FileMetadata {
+            location: FileLocation::Local(PathBuf::from("/tmp/dummy")),
+            extension: None,
+            mime_type: None,
+            size: 10,
+            created_at: 1,
+            pubkey: None,
+            expiration: None,
+            origin: BlobOrigin::Upload,
+        }
+    }
 
-        println!("Serialized bytes: {:?}", serialized);
-        println!("Serialized length: {}", serialized.len());
-        println!(
-            "First byte (should be 0x95 for 5-element array): 0x{:02x}",
-            serialized[0]
-        );
+    #[tokio::test]
+    async fn empty_binary_fuse16_returns_valid_32_byte_wire_filter() {
+        let (state, dir) = test_state().await;
+        let resp = get_filter(State(state), HeaderMap::new()).await.unwrap();
 
-        // Verify the first byte is 0x95 (MessagePack fixarray with 5 elements)
+        assert_eq!(resp.status(), StatusCode::OK);
         assert_eq!(
-            serialized[0], 0x95,
-            "First byte should be 0x95 (5-element array)"
+            resp.headers().get(header::CONTENT_TYPE).unwrap(),
+            "application/octet-stream"
         );
+        assert!(resp.headers().contains_key(header::ETAG));
+        assert!(resp.headers().contains_key(header::LAST_MODIFIED));
 
-        // Decode the array manually to verify structure
-        let decoded: (u64, u32, u32, u32, Vec<u16>) =
-            rmp_serde::from_slice(&serialized).expect("Failed to deserialize as array");
+        let body = to_bytes(resp.into_body(), 1024).await.unwrap();
+        assert_eq!(body.len(), HEADER_LEN);
+        assert_eq!(&body[0..4], &MAGIC);
 
-        println!("Decoded array: seed={}, segment_length={}, segment_length_mask={}, segment_count_length={}, fingerprints.len()={}",
-            decoded.0, decoded.1, decoded.2, decoded.3, decoded.4.len());
+        let decoded = BinaryFuseFilter::from_bytes(&body).unwrap();
+        assert!(decoded.fingerprints.is_empty());
+        assert!(!decoded
+            .contains_hex("e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855")
+            .unwrap());
+        let _ = std::fs::remove_dir_all(dir);
+    }
 
-        // Verify we have data
-        assert!(!decoded.4.is_empty(), "Should have fingerprints");
-        assert!(
-            !serialized.is_empty(),
-            "Serialized data should not be empty"
+    #[tokio::test]
+    async fn populated_binary_fuse_serves_decodable_filter_and_304() {
+        let (state, dir) = test_state().await;
+        let h1 = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855".to_string();
+        let h2 = "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824".to_string();
+        let absent = "486ea46224d1bb4fb680f34f7c9ad96a8f24ec88be73ea8e5a6c65260e9cb8a7";
+
+        state.file_index.insert(h1.clone(), dummy_meta()).await;
+        state.file_index.insert(h2.clone(), dummy_meta()).await;
+
+        let resp = get_filter(State(state.clone()), HeaderMap::new())
+            .await
+            .unwrap();
+
+        assert_eq!(resp.status(), StatusCode::OK);
+        assert_eq!(
+            resp.headers().get(header::CONTENT_TYPE).unwrap(),
+            "application/octet-stream"
         );
+        let etag = resp
+            .headers()
+            .get(header::ETAG)
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .to_string();
+
+        let body = to_bytes(resp.into_body(), 1024 * 1024).await.unwrap();
+        let decoded = BinaryFuseFilter::from_bytes(&body).unwrap();
+        assert!(decoded.contains_hex(&h1).unwrap());
+        assert!(decoded.contains_hex(&h2).unwrap());
+        assert!(!decoded.contains_hex(absent).unwrap());
+
+        let mut req_headers = HeaderMap::new();
+        req_headers.insert(header::IF_NONE_MATCH, etag.parse().unwrap());
+        let not_modified = get_filter(State(state), req_headers).await.unwrap();
+        assert_eq!(not_modified.status(), StatusCode::NOT_MODIFIED);
+        let _ = std::fs::remove_dir_all(dir);
     }
 }

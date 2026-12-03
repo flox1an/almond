@@ -13,7 +13,7 @@
     -->
     <meta
       http-equiv="Content-Security-Policy"
-      content="default-src 'none'; script-src 'sha256-50TQmxaYWkG5BK3c01gXNB0l7vbBBUBKAtrGHLmFvkg='; style-src 'sha256-2Ck2tdkHtv8ccbvsbudkOXqfqcR5nTQuua4gBQFU64w='; img-src data:; connect-src 'none'; font-src 'none'; media-src 'none'; object-src 'none'; worker-src 'none'; form-action 'none'; base-uri 'none'"
+      content="default-src 'none'; script-src 'sha256-gQqdig5Wxs0+uC9mEM+jbCYA6LN4CstApEfPRYMSD7A='; style-src 'sha256-2Ck2tdkHtv8ccbvsbudkOXqfqcR5nTQuua4gBQFU64w='; img-src data:; connect-src 'none'; font-src 'none'; media-src 'none'; object-src 'none'; worker-src 'none'; form-action 'none'; base-uri 'none'"
     />
     <style>
       /*
@@ -530,7 +530,6 @@
         { "name": "ALMOND_CASHU_WALLET_PATH", "category": "paid", "kind": "path", "default": "./cashu_wallet.db", "empty": "like_unset", "probe": "./data/cashu_wallet.db", "help": "Local Cashu wallet database path." },
 
         { "name": "ALMOND_SERVER_LIST_CACHE_TTL", "category": "filters", "kind": "duration", "default": "24h", "empty": "like_unset", "probe": "12h", "help": "How long an author's Blossom server list is cached locally." },
-        { "name": "ALMOND_FILTER_ALGORITHM", "category": "filters", "kind": "enum", "values": ["bloom", "binary-fuse-8", "binary-fuse-16", "binary-fuse-32"], "default": "binary-fuse-16", "empty": "like_unset", "probe": "binary-fuse-8", "help": "BUD-11 filter algorithm." },
 
         { "name": "ALMOND_DVM_KINDS", "category": "dvm", "kind": "list_u16", "default": null, "empty": "like_unset", "probe": "5207", "help": "Comma-separated Nostr event kinds. Required when ALMOND_UPLOAD_ACCESS or ALMOND_MIRROR_ACCESS is dvm." },
         { "name": "ALMOND_DVM_RELAYS", "category": "dvm", "kind": "list", "default": null, "empty": "like_unset", "probe": "wss://nos.lol", "help": "Comma-separated relays polled for DVM job requests." },

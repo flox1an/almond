@@ -23,7 +23,7 @@ npub allowlist, to a web of trust, or to DVMs.
   redirected or cached.
 - **Media**: range requests and long-lived caching headers for video players;
   mirroring an HLS playlist also mirrors its segments.
-- **Operations**: Prometheus metrics, BUD-11 hash filter, report quarantine,
+- **Operations**: Prometheus metrics, Binary Fuse hash filter, report quarantine,
   static file serving, homepage and config editor, built-in TLS.
 - **Packaging**: single binary, Docker image, FIPS mesh image, and a Rust library
   for Axum applications.

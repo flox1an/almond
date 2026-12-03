@@ -118,7 +118,6 @@ then optional managed settings and built-in defaults. See [Configuration overvie
 | Setting | Default | Description |
 |---|---|---|
 | `ALMOND_METRICS_TOKEN` | – | Bearer token for `/metrics`; the endpoint returns `404` while unset |
-| `ALMOND_FILTER_ALGORITHM` | `binary-fuse-16` | BUD-11 filter: `bloom`, `binary-fuse-8`, `binary-fuse-16`, `binary-fuse-32` |
 | `ALMOND_SERVE_FILES_PATH` | – | Directory of static files served alongside blobs |
 | `ALMOND_SERVE_FILES_MANIFEST_DIR` | `/tmp` | Manifest location when the served directory is not writable |
 | `ALMOND_SERVE_FILES_MANIFEST_NAME` | `manifest-sha256.txt` | SHA-256 manifest file name |
@@ -224,7 +223,6 @@ startup with an error.
 | `CASHU_ACCEPTED_MINTS` | `ALMOND_CASHU_MINT` | – (one mint URL) |
 | `CASHU_WALLET_PATH` | `ALMOND_CASHU_WALLET_PATH` | – |
 | `BLOSSOM_SERVER_LIST_CACHE_TTL_HOURS` | `ALMOND_SERVER_LIST_CACHE_TTL` | `24` → `24h` |
-| `FILTER_ALGORITHM` | `ALMOND_FILTER_ALGORITHM` | – |
 | `DVM_ALLOWED_KINDS` | `ALMOND_DVM_KINDS` | – |
 | `DVM_RELAYS` | `ALMOND_DVM_RELAYS` | – |
 | `DVM_REFRESH_INTERVAL_MINS` | `ALMOND_DVM_REFRESH_INTERVAL` | `5` → `5m` |

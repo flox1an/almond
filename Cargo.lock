@@ -57,7 +57,7 @@ dependencies = [
 
 [[package]]
 name = "almond"
-version = "0.5.6"
+version = "0.5.7"
 dependencies = [
  "async-stream",
  "async-trait",
@@ -88,8 +88,6 @@ dependencies = [
  "rcgen",
  "regex",
  "reqwest",
- "rmp",
- "rmp-serde",
  "rusqlite",
  "rustls",
  "serde",
@@ -3889,25 +3887,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "rmp"
-version = "0.8.15"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4ba8be72d372b2c9b35542551678538b562e7cf86c3315773cae48dfbfe7790c"
-dependencies = [
- "num-traits",
-]
-
-[[package]]
-name = "rmp-serde"
-version = "1.3.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "72f81bee8c8ef9b577d1681a70ebbc962c232461e397b22c208c43c04b67a155"
-dependencies = [
- "rmp",
- "serde",
-]
-
-[[package]]
 name = "rusqlite"
 version = "0.31.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5495,8 +5474,6 @@ checksum = "0f13846c9009c0e550697ddde851e934b5dfafbce757a5ef5edfdb27ea20803e"
 dependencies = [
  "libm",
  "rand 0.8.8",
- "serde",
- "serde_bytes",
 ]
 
 [[package]]

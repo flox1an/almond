@@ -1,5 +1,6 @@
 pub mod auth;
 pub mod authorization;
+pub mod binary_fuse;
 pub mod blob_index;
 pub mod blob_name;
 pub mod blossom_servers;
