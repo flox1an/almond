@@ -222,3 +222,119 @@ mod tests {
         assert!(request.transports.is_empty());
     }
 }
+
+#[cfg(test)]
+mod status_tests {
+    use super::AppError;
+    use axum::http::StatusCode;
+    use axum::response::IntoResponse;
+
+    fn every_error() -> Vec<(AppError, StatusCode)> {
+        vec![
+            (AppError::Unauthorized("u".into()), StatusCode::UNAUTHORIZED),
+            (AppError::Forbidden("f".into()), StatusCode::FORBIDDEN),
+            (AppError::BadRequest("b".into()), StatusCode::BAD_REQUEST),
+            (
+                AppError::LengthRequired("l".into()),
+                StatusCode::LENGTH_REQUIRED,
+            ),
+            (
+                AppError::PayloadTooLarge("p".into()),
+                StatusCode::PAYLOAD_TOO_LARGE,
+            ),
+            (AppError::NotFound("n".into()), StatusCode::NOT_FOUND),
+            (AppError::Conflict("c".into()), StatusCode::CONFLICT),
+            (
+                AppError::InsufficientStorage("i".into()),
+                StatusCode::INSUFFICIENT_STORAGE,
+            ),
+            (
+                AppError::IoError("io".into()),
+                StatusCode::INTERNAL_SERVER_ERROR,
+            ),
+            (
+                AppError::NetworkError("net".into()),
+                StatusCode::BAD_GATEWAY,
+            ),
+            (AppError::Timeout("t".into()), StatusCode::REQUEST_TIMEOUT),
+            (AppError::BadGateway("g".into()), StatusCode::BAD_GATEWAY),
+            (
+                AppError::ServiceUnavailable("s".into()),
+                StatusCode::SERVICE_UNAVAILABLE,
+            ),
+            (
+                AppError::InternalError("e".into()),
+                StatusCode::INTERNAL_SERVER_ERROR,
+            ),
+        ]
+    }
+
+    /// The HTTP response and the `StatusCode` conversion are two separate
+    /// matches; a client sees one and handlers using `?` on `StatusCode` the other.
+    #[tokio::test]
+    async fn response_and_status_conversion_agree_and_carry_the_reason() {
+        for (error, expected) in every_error() {
+            let text = error.to_string();
+            let response = error.into_response();
+            assert_eq!(response.status(), expected, "{text}");
+            assert_eq!(response.headers()["x-reason"], text.as_str());
+            let body = axum::body::to_bytes(response.into_body(), 1024)
+                .await
+                .unwrap();
+            assert_eq!(body, text.as_bytes());
+        }
+        for (error, expected) in every_error() {
+            assert_eq!(StatusCode::from(error), expected);
+        }
+    }
+
+    #[cfg(not(feature = "cashu"))]
+    #[test]
+    fn payment_required_without_cashu_is_402_with_a_plain_reason() {
+        let error = AppError::PaymentRequired {
+            amount_sats: 5,
+            unit: "sat".into(),
+            mints: vec![],
+        };
+        assert_eq!(StatusCode::from(error), StatusCode::PAYMENT_REQUIRED);
+    }
+
+    #[test]
+    fn display_prefixes_identify_the_error_class() {
+        let payment = AppError::PaymentRequired {
+            amount_sats: 3,
+            unit: "sat".into(),
+            mints: vec!["https://a".into(), "https://b".into()],
+        };
+        assert_eq!(
+            payment.to_string(),
+            "Payment required: 3 sat (mints: https://a, https://b)"
+        );
+        assert_eq!(AppError::NotFound("x".into()).to_string(), "Not found: x");
+        assert_eq!(StatusCode::from(payment), StatusCode::PAYMENT_REQUIRED);
+    }
+
+    #[test]
+    fn io_and_json_errors_convert_to_the_matching_client_visible_class() {
+        let io: AppError = std::io::Error::other("disk gone").into();
+        assert!(matches!(&io, AppError::IoError(m) if m.contains("disk gone")));
+        assert_eq!(StatusCode::from(io), StatusCode::INTERNAL_SERVER_ERROR);
+
+        let json: AppError = serde_json::from_str::<u32>("nope").unwrap_err().into();
+        assert!(matches!(&json, AppError::BadRequest(m) if m.starts_with("JSON error:")));
+        assert_eq!(StatusCode::from(json), StatusCode::BAD_REQUEST);
+    }
+
+    #[cfg(feature = "cashu")]
+    #[tokio::test]
+    async fn an_unencodable_payment_request_degrades_to_a_500_not_a_panic() {
+        let response = AppError::PaymentRequired {
+            amount_sats: 1,
+            unit: "sat".into(),
+            mints: vec!["not a url".into()],
+        }
+        .into_response();
+        assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
+        assert!(!response.headers().contains_key("x-cashu"));
+    }
+}

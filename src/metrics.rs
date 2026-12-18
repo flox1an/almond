@@ -290,4 +290,105 @@ mod tests {
             .iter()
             .any(|family| family.name() == "almond_upstream_requests_coalesced_total"));
     }
+
+    fn gauge_value(metrics: &Metrics, family: &str, label: Option<(&str, &str)>) -> f64 {
+        let families = metrics.registry.gather();
+        let family = families.iter().find(|f| f.name() == family).unwrap();
+        let metric = family
+            .get_metric()
+            .iter()
+            .find(|m| {
+                label.is_none_or(|(k, v)| {
+                    m.get_label()
+                        .iter()
+                        .any(|l| l.name() == k && l.value() == v)
+                })
+            })
+            .unwrap();
+        metric
+            .get_gauge()
+            .value
+            .or(metric.get_counter().value)
+            .unwrap()
+    }
+
+    #[test]
+    fn upstream_bytes_are_labelled_by_host_without_scheme_or_path() {
+        let metrics = Metrics::new();
+        metrics.track_upstream_download("https://cdn.example.com/a/b.mp4", 10);
+        metrics.track_upstream_download("http://cdn.example.com:8080/x", 5);
+        metrics.track_upstream_download("cdn.example.com/y", 7);
+
+        assert_eq!(
+            metrics
+                .downloaded_from_upstream_bytes
+                .with_label_values(&["cdn.example.com"])
+                .get(),
+            17
+        );
+        assert_eq!(
+            metrics
+                .downloaded_from_upstream_bytes
+                .with_label_values(&["cdn.example.com:8080"])
+                .get(),
+            5
+        );
+    }
+
+    #[test]
+    fn completed_downloads_count_files_and_bytes_and_uploads_count_files() {
+        let metrics = Metrics::new();
+        metrics.track_download(100);
+        metrics.track_download(50);
+        metrics.track_upload();
+        assert_eq!(metrics.files_downloaded.get(), 2);
+        assert_eq!(metrics.served_bytes.get(), 150);
+        assert_eq!(metrics.files_uploaded.get(), 1);
+    }
+
+    #[test]
+    fn feature_flags_are_exported_as_the_documented_numeric_modes() {
+        use crate::models::FeatureMode::{Dvm, Off, Public, Wot};
+        let metrics = Metrics::new();
+        metrics.update_feature_flags(&Off, &Wot, &Dvm);
+        let value = |name| gauge_value(&metrics, "almond_feature_enabled", Some(("feature", name)));
+        assert_eq!(value("upload"), 0.0);
+        assert_eq!(value("mirror"), 1.0);
+        assert_eq!(value("custom_upstream"), 3.0);
+
+        metrics.update_feature_flags(&Public, &Public, &Public);
+        assert_eq!(value("upload"), 2.0);
+    }
+
+    #[test]
+    fn storage_usage_is_a_truncated_percentage_and_zero_without_a_limit() {
+        let metrics = Metrics::new();
+        let dir = std::env::temp_dir();
+        metrics.update(1_999, 7, 100, 4_000, 30, &dir);
+        assert_eq!(metrics.storage_bytes.get(), 1_999);
+        assert_eq!(metrics.total_files.get(), 7);
+        assert_eq!(metrics.max_total_files.get(), 100);
+        assert_eq!(metrics.max_storage_bytes.get(), 4_000);
+        assert_eq!(metrics.max_age.get(), 30);
+        assert_eq!(metrics.storage_usage_percent.get(), 49);
+        assert!(metrics.free_disk_space.get() > 0);
+
+        // No size limit configured: never divide by zero.
+        metrics.update(1_999, 7, 0, 0, 0, &dir);
+        assert_eq!(metrics.storage_usage_percent.get(), 0);
+    }
+
+    #[test]
+    fn an_unreadable_data_dir_reports_zero_free_space_instead_of_failing() {
+        let metrics = Metrics::new();
+        metrics.update(
+            0,
+            0,
+            0,
+            0,
+            0,
+            std::path::Path::new("/definitely/not/a/real/path"),
+        );
+        assert_eq!(metrics.free_disk_space.get(), 0);
+    }
 }

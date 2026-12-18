@@ -1562,4 +1562,202 @@ mod tests {
         let headers = axum::http::HeaderMap::new();
         assert_eq!(extract_cashu_header(&headers), None);
     }
+
+    /// A syntactically valid token: `amounts` become one proof each, all under
+    /// one keyset, so it round-trips through the `cashuB` encoding.
+    #[cfg(feature = "cashu")]
+    fn token_with(mint: &str, unit: cashu::nuts::CurrencyUnit, amounts: &[u64]) -> Token {
+        let keyset_id = cashu::nuts::Id::from_str("00deadbeef123456").unwrap();
+        let proofs = amounts
+            .iter()
+            .map(|amount| {
+                cashu::nuts::Proof::new(
+                    cdk::Amount::from(*amount),
+                    keyset_id,
+                    cashu::secret::Secret::generate(),
+                    cashu::nuts::SecretKey::generate().public_key(),
+                )
+            })
+            .collect();
+        Token::new(cashu::MintUrl::from_str(mint).unwrap(), proofs, None, unit)
+    }
+
+    #[cfg(feature = "cashu")]
+    #[test]
+    fn a_token_survives_the_header_round_trip_and_is_trimmed() {
+        let token = token_with(
+            "https://mint.example.com",
+            cashu::nuts::CurrencyUnit::Sat,
+            &[8, 2],
+        );
+        let encoded = token.to_string();
+        assert!(encoded.starts_with("cashuB"));
+
+        let parsed = parse_token(&format!("  {encoded}\n")).unwrap();
+        assert_eq!(get_token_amount(&parsed).unwrap(), 10);
+        assert_eq!(
+            get_token_mint(&parsed).unwrap().trim_end_matches('/'),
+            "https://mint.example.com"
+        );
+    }
+
+    #[cfg(feature = "cashu")]
+    #[test]
+    fn a_token_with_a_valid_prefix_but_garbage_body_is_a_client_error() {
+        assert!(matches!(
+            parse_token("cashuAnot-a-token"),
+            Err(AppError::BadRequest(_))
+        ));
+        assert!(matches!(
+            parse_token("cashuBnot-a-token"),
+            Err(AppError::BadRequest(_))
+        ));
+    }
+
+    #[cfg(feature = "cashu")]
+    #[test]
+    fn verification_accepts_overpayment_from_an_allowed_mint_ignoring_case_and_slash() {
+        let token = token_with(
+            "https://mint.example.com",
+            cashu::nuts::CurrencyUnit::Sat,
+            &[16],
+        );
+        for accepted in ["https://mint.example.com", "https://MINT.example.com/"] {
+            verify_token_basics(&token, 10, &[accepted.to_string()]).unwrap();
+        }
+        // Exactly the required amount is enough (NUT-24: `>=`).
+        verify_token_basics(&token, 16, &["https://mint.example.com".to_string()]).unwrap();
+    }
+
+    #[cfg(feature = "cashu")]
+    #[test]
+    fn verification_rejects_a_foreign_mint_a_non_sat_unit_and_a_short_amount() {
+        let allowed = vec!["https://mint.example.com".to_string()];
+
+        let foreign = token_with(
+            "https://evil.example.com",
+            cashu::nuts::CurrencyUnit::Sat,
+            &[16],
+        );
+        let error = verify_token_basics(&foreign, 1, &allowed).unwrap_err();
+        assert!(
+            matches!(&error, AppError::BadRequest(m) if m.contains("not accepted")),
+            "{error}"
+        );
+
+        let usd = token_with(
+            "https://mint.example.com",
+            cashu::nuts::CurrencyUnit::Usd,
+            &[16],
+        );
+        let error = verify_token_basics(&usd, 1, &allowed).unwrap_err();
+        assert!(
+            matches!(&error, AppError::BadRequest(m) if m.contains("unit")),
+            "{error}"
+        );
+
+        let short = token_with(
+            "https://mint.example.com",
+            cashu::nuts::CurrencyUnit::Sat,
+            &[4],
+        );
+        let error = verify_token_basics(&short, 5, &allowed).unwrap_err();
+        assert!(
+            matches!(&error, AppError::BadRequest(m) if m.contains("4 sats") && m.contains("5 sats")),
+            "{error}"
+        );
+        assert!(
+            verify_token_basics(&short, 1, &[]).is_err(),
+            "no accepted mint at all"
+        );
+    }
+
+    #[cfg(feature = "cashu")]
+    #[test]
+    fn payment_id_is_stable_per_proof_set_and_independent_of_proof_order() {
+        let keyset_id = cashu::nuts::Id::from_str("00deadbeef123456").unwrap();
+        let proof = |secret: &str| {
+            cashu::nuts::Proof::new(
+                cdk::Amount::from(1),
+                keyset_id,
+                cashu::secret::Secret::new(secret),
+                cashu::nuts::SecretKey::generate().public_key(),
+            )
+        };
+        let mint = cashu::MintUrl::from_str("https://mint.example.com").unwrap();
+        let build = |secrets: &[&str]| {
+            Token::new(
+                mint.clone(),
+                secrets.iter().map(|s| proof(s)).collect(),
+                None,
+                cashu::nuts::CurrencyUnit::Sat,
+            )
+        };
+
+        let one = payment_id(&build(&["a", "b"])).unwrap();
+        assert_eq!(one, payment_id(&build(&["a", "b"])).unwrap());
+        assert_eq!(one, payment_id(&build(&["b", "a"])).unwrap());
+        assert_ne!(one, payment_id(&build(&["a", "c"])).unwrap());
+        assert_ne!(one, payment_id(&build(&["a"])).unwrap());
+    }
+
+    #[cfg(feature = "cashu")]
+    #[test]
+    fn withdrawal_request_ids_are_restricted_to_a_safe_charset_and_length() {
+        for valid in ["a", "req-1_B", &"x".repeat(64)] {
+            validate_request_id(valid).unwrap();
+        }
+        for invalid in ["", &"x".repeat(65), "has space", "slash/", "dot.", "ünï"] {
+            assert!(
+                matches!(validate_request_id(invalid), Err(AppError::BadRequest(_))),
+                "{invalid:?}"
+            );
+        }
+        assert_eq!(withdraw_memo("abc"), "almond-withdraw:abc");
+    }
+
+    #[cfg(feature = "cashu")]
+    #[test]
+    fn receive_journal_proof_ids_must_be_valid_public_keys() {
+        let good = cashu::nuts::SecretKey::generate().public_key().to_hex();
+        assert_eq!(parse_ys(&[good.clone(), good]).unwrap().len(), 2);
+        assert!(parse_ys(&[]).unwrap().is_empty());
+        assert!(matches!(
+            parse_ys(&["zz".to_string()]),
+            Err(AppError::InternalError(m)) if m.contains("Corrupt receive journal")
+        ));
+    }
+
+    #[cfg(all(feature = "cashu", unix))]
+    #[test]
+    fn the_wallet_seed_is_private_round_trips_and_a_truncated_one_is_rejected() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("almond-seed-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let wallet = dir.join("wallet.db");
+        let seed_path = wallet.with_extension("seed");
+
+        assert!(
+            matches!(read_seed(&wallet), Err(AppError::InternalError(_))),
+            "a missing seed is an error, not a fresh wallet"
+        );
+
+        let seed = [9u8; 64];
+        write_seed_0600(&seed_path, &seed).unwrap();
+        let mode = std::fs::metadata(&seed_path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
+        assert_eq!(read_seed(&wallet).unwrap(), seed);
+        let leftovers = std::fs::read_dir(&dir).unwrap().count();
+        assert_eq!(leftovers, 1, "the temporary seed file is renamed away");
+
+        // A truncated seed would silently derive a different wallet: reject it.
+        std::fs::write(&seed_path, [1u8; 10]).unwrap();
+        let error = read_seed(&wallet).unwrap_err();
+        assert!(
+            matches!(&error, AppError::InternalError(m) if m.contains("size")),
+            "{error}"
+        );
+
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 }

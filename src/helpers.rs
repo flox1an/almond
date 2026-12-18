@@ -356,7 +356,15 @@ pub fn combine_server_lists(
 
 #[cfg(test)]
 mod tests {
-    use super::{build_public_blob_url, resolve_expiration, server_url_candidates, sunset_header};
+    use super::{
+        build_public_blob_url, combine_server_lists, copy_headers_to_reqwest, extract_content_type,
+        extract_expiration, get_extension_from_mime, get_mime_type, immutable_expires_header,
+        normalize_server_url, resolve_expiration, server_url_candidates, sunset_header,
+    };
+    use crate::error::AppError;
+    use axum::http::{header, HeaderMap, HeaderValue};
+    use std::path::Path;
+    use std::time::{SystemTime, UNIX_EPOCH};
 
     #[test]
     fn build_public_blob_url_removes_duplicate_separator() {
@@ -417,5 +425,206 @@ mod tests {
             sunset_header(Some(0)).unwrap(),
             "Thu, 01 Jan 1970 00:00:00 GMT"
         );
+    }
+
+    #[test]
+    fn streaming_manifests_get_explicit_mime_types_case_insensitively() {
+        assert_eq!(
+            get_mime_type(Path::new("a/index.M3U8")),
+            "application/vnd.apple.mpegurl"
+        );
+        assert_eq!(get_mime_type(Path::new("seg.ts")), "video/mp2t");
+        assert_eq!(get_mime_type(Path::new("a.mpd")), "application/dash+xml");
+        assert_eq!(get_mime_type(Path::new("a.png")), "image/png");
+        // Unknown or missing extensions fall back to the generic binary type.
+        assert_eq!(
+            get_mime_type(Path::new("a.unknownext")),
+            "application/octet-stream"
+        );
+        assert_eq!(
+            get_mime_type(Path::new("noextension")),
+            "application/octet-stream"
+        );
+    }
+
+    #[test]
+    fn every_hls_playlist_mime_maps_to_m3u8_and_parameters_are_ignored() {
+        for mime in [
+            "application/vnd.apple.mpegurl",
+            "application/x-mpegurl",
+            "audio/mpegurl",
+            "audio/x-mpegurl; charset=utf-8",
+        ] {
+            assert_eq!(
+                get_extension_from_mime(mime).as_deref(),
+                Some("m3u8"),
+                "{mime}"
+            );
+        }
+        assert_eq!(get_extension_from_mime("video/mp2t").as_deref(), Some("ts"));
+        assert_eq!(
+            get_extension_from_mime("image/pjpeg").as_deref(),
+            Some("jpg")
+        );
+        assert_eq!(
+            get_extension_from_mime("application/octet-stream").as_deref(),
+            Some("bin")
+        );
+        assert_eq!(get_extension_from_mime("not/a-real-type"), None);
+    }
+
+    #[test]
+    fn a_missing_or_non_text_content_type_falls_back_to_octet_stream() {
+        let mut headers = HeaderMap::new();
+        assert_eq!(extract_content_type(&headers), "application/octet-stream");
+        headers.insert(
+            header::CONTENT_TYPE,
+            HeaderValue::from_bytes(b"\xff\xfe").unwrap(),
+        );
+        assert_eq!(extract_content_type(&headers), "application/octet-stream");
+        headers.insert(header::CONTENT_TYPE, HeaderValue::from_static("video/mp4"));
+        assert_eq!(extract_content_type(&headers), "video/mp4");
+    }
+
+    #[test]
+    fn x_expiration_header_is_parsed_and_validated_against_the_clock() {
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_secs();
+        let mut headers = HeaderMap::new();
+        assert_eq!(extract_expiration(&headers).unwrap(), None);
+
+        headers.insert(
+            "X-Expiration",
+            HeaderValue::from_str(&(now + 3600).to_string()).unwrap(),
+        );
+        assert_eq!(extract_expiration(&headers).unwrap(), Some(now + 3600));
+
+        // Past, non-numeric, negative and non-ASCII values are all client errors.
+        for bad in [
+            now.saturating_sub(10).to_string(),
+            "soon".to_string(),
+            "-5".to_string(),
+        ] {
+            headers.insert("X-Expiration", HeaderValue::from_str(&bad).unwrap());
+            assert!(
+                matches!(extract_expiration(&headers), Err(AppError::BadRequest(_))),
+                "{bad}"
+            );
+        }
+        headers.insert("X-Expiration", HeaderValue::from_bytes(b"\xff").unwrap());
+        assert!(matches!(
+            extract_expiration(&headers),
+            Err(AppError::BadRequest(_))
+        ));
+    }
+
+    #[test]
+    fn sunset_rejects_timestamps_that_cannot_be_dates() {
+        assert_eq!(sunset_header(None), None);
+        assert_eq!(sunset_header(Some(u64::MAX)), None);
+        assert_eq!(
+            sunset_header(Some(1_700_000_000)).unwrap(),
+            "Tue, 14 Nov 2023 22:13:20 GMT"
+        );
+    }
+
+    #[test]
+    fn immutable_expires_is_a_stable_future_http_date() {
+        let first = immutable_expires_header();
+        // Served from the cache inside its refresh window: identical value.
+        assert_eq!(first, immutable_expires_header());
+        let parsed = chrono::DateTime::parse_from_str(
+            &format!("{} +0000", first.to_str().unwrap().trim_end_matches(" GMT")),
+            "%a, %d %b %Y %H:%M:%S %z",
+        )
+        .unwrap();
+        let days = (parsed.timestamp() - chrono::Utc::now().timestamp()) / 86_400;
+        assert!((364..=365).contains(&days), "{days}");
+    }
+
+    #[test]
+    fn server_urls_are_normalized_but_explicit_schemes_are_kept() {
+        assert_eq!(
+            normalize_server_url("  media.example.com "),
+            "https://media.example.com"
+        );
+        assert_eq!(
+            normalize_server_url("http://media.example.com"),
+            "http://media.example.com"
+        );
+        assert_eq!(
+            normalize_server_url("https://Media.Example.com/"),
+            "https://Media.Example.com/"
+        );
+    }
+
+    #[test]
+    fn server_lists_keep_priority_order_and_drop_case_and_slash_duplicates() {
+        let xs = vec!["A.example.com".to_string(), "b.example.com/".to_string()];
+        let authors = vec![
+            "https://a.EXAMPLE.com/".to_string(),
+            "c.example.com".to_string(),
+        ];
+        let defaults = vec!["B.example.com".to_string(), "d.example.com".to_string()];
+
+        // The first spelling of a duplicate wins, so the highest-priority source decides.
+        assert_eq!(
+            combine_server_lists(Some(&xs), Some(&authors), &defaults),
+            [
+                "https://A.example.com",
+                "https://b.example.com/",
+                "https://c.example.com",
+                "https://d.example.com",
+            ]
+        );
+        assert_eq!(combine_server_lists(None, None, &[]), Vec::<String>::new());
+        assert_eq!(combine_server_lists(None, None, &defaults).len(), 2);
+    }
+
+    #[test]
+    fn only_cache_and_range_headers_are_forwarded_to_upstream() {
+        let mut incoming = HeaderMap::new();
+        for (name, value) in [
+            ("user-agent", "almond-test"),
+            ("accept", "video/*"),
+            ("range", "bytes=0-9"),
+            ("if-range", "\"etag\""),
+            ("if-match", "\"m\""),
+            ("if-none-match", "\"n\""),
+            ("if-modified-since", "Thu, 01 Jan 1970 00:00:00 GMT"),
+            ("if-unmodified-since", "Thu, 01 Jan 1970 00:00:00 GMT"),
+            // Credentials and unrelated headers must never leak to an upstream.
+            ("authorization", "Nostr secret"),
+            ("cookie", "session=1"),
+            ("x-cashu", "cashuAtoken"),
+        ] {
+            incoming.insert(name, HeaderValue::from_static(value));
+        }
+        let request = copy_headers_to_reqwest(
+            &incoming,
+            reqwest::Client::new().get("http://upstream.invalid/blob"),
+        )
+        .build()
+        .unwrap();
+
+        let forwarded: Vec<&str> = request.headers().keys().map(|name| name.as_str()).collect();
+        for name in [
+            "user-agent",
+            "accept",
+            "range",
+            "if-range",
+            "if-match",
+            "if-none-match",
+            "if-modified-since",
+            "if-unmodified-since",
+        ] {
+            assert!(forwarded.contains(&name), "{name} must be forwarded");
+        }
+        for name in ["authorization", "cookie", "x-cashu"] {
+            assert!(!forwarded.contains(&name), "{name} must not be forwarded");
+        }
+        assert_eq!(request.headers()["range"], "bytes=0-9");
     }
 }

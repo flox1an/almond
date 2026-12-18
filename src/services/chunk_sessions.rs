@@ -334,4 +334,154 @@ mod tests {
         sessions.release(pending).await;
         assert_eq!(sessions.evict_older_than(Duration::ZERO).await.len(), 1);
     }
+
+    #[tokio::test]
+    async fn per_pubkey_limit_is_separate_from_the_global_limit() {
+        let sessions = ChunkSessions::new(SessionLimits {
+            max_sessions: 10,
+            max_sessions_per_pubkey: 1,
+        });
+        let _first = granted(sessions.reserve(&key("one")).await);
+        assert!(matches!(
+            sessions.reserve(&key("two")).await,
+            Reservation::PerPubkeyLimit
+        ));
+
+        // A second request for an already-reserved session is not a new session.
+        let _again = granted(sessions.reserve(&key("one")).await);
+    }
+
+    #[tokio::test]
+    async fn overlapping_chunks_are_rejected_but_adjacent_ones_are_not() {
+        let sessions = ChunkSessions::new(SessionLimits {
+            max_sessions: 2,
+            max_sessions_per_pubkey: 2,
+        });
+        let key = key("overlap");
+        let params = params("overlap", 10);
+
+        let commit = |offset, length| {
+            let (sessions, key, params) = (&sessions, &key, &params);
+            async move {
+                let ticket = granted(sessions.reserve(key).await);
+                sessions.commit(ticket, params, chunk(offset, length)).await
+            }
+        };
+        assert!(matches!(commit(0, 4).await, Commit::Incomplete));
+        assert!(
+            matches!(commit(3, 4).await, Commit::Overlap),
+            "3..7 overlaps 0..4"
+        );
+        assert!(
+            matches!(commit(4, 3).await, Commit::Incomplete),
+            "4..7 only touches 0..4"
+        );
+        let Commit::Complete(upload) = commit(7, 3).await else {
+            panic!("final chunk must complete the upload");
+        };
+        assert_eq!(upload.chunks.len(), 3);
+    }
+
+    #[tokio::test]
+    async fn a_chunk_with_different_session_parameters_is_a_mismatch() {
+        let sessions = ChunkSessions::new(SessionLimits {
+            max_sessions: 2,
+            max_sessions_per_pubkey: 2,
+        });
+        let key = key("params");
+        assert!(matches!(
+            sessions
+                .commit(
+                    granted(sessions.reserve(&key).await),
+                    &params("params", 10),
+                    chunk(0, 2)
+                )
+                .await,
+            Commit::Incomplete
+        ));
+        assert!(matches!(
+            sessions
+                .commit(
+                    granted(sessions.reserve(&key).await),
+                    &params("params", 99),
+                    chunk(2, 2)
+                )
+                .await,
+            Commit::ParamMismatch
+        ));
+    }
+
+    #[tokio::test]
+    async fn overflowing_chunk_lengths_are_a_mismatch_not_a_wraparound() {
+        let sessions = ChunkSessions::new(SessionLimits {
+            max_sessions: 2,
+            max_sessions_per_pubkey: 2,
+        });
+        let key = key("overflow");
+        let params = params("overflow", u64::MAX);
+        assert!(matches!(
+            sessions
+                .commit(
+                    granted(sessions.reserve(&key).await),
+                    &params,
+                    chunk(0, u64::MAX - 1)
+                )
+                .await,
+            Commit::Incomplete
+        ));
+        assert!(matches!(
+            sessions
+                .commit(
+                    granted(sessions.reserve(&key).await),
+                    &params,
+                    chunk(u64::MAX - 1, 5)
+                )
+                .await,
+            Commit::ParamMismatch
+        ));
+    }
+
+    #[tokio::test]
+    async fn a_payment_rejected_upload_is_restored_and_stays_evictable() {
+        let sessions = ChunkSessions::new(SessionLimits {
+            max_sessions: 2,
+            max_sessions_per_pubkey: 2,
+        });
+        let key = key("restore");
+        let params = params("restore", 4);
+        let Commit::Complete(upload) = sessions
+            .commit(granted(sessions.reserve(&key).await), &params, chunk(0, 4))
+            .await
+        else {
+            panic!("single chunk completes the upload");
+        };
+
+        // Payment was rejected and nobody else started a request: the upload comes back.
+        assert!(sessions.restore(&key, upload).await);
+        assert_eq!(sessions.evict_older_than(Duration::ZERO).await.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn only_sessions_past_the_age_limit_are_evicted() {
+        let sessions = ChunkSessions::new(SessionLimits {
+            max_sessions: 2,
+            max_sessions_per_pubkey: 2,
+        });
+        let key = key("young");
+        assert!(matches!(
+            sessions
+                .commit(
+                    granted(sessions.reserve(&key).await),
+                    &params("young", 4),
+                    chunk(0, 2)
+                )
+                .await,
+            Commit::Incomplete
+        ));
+        assert!(sessions
+            .evict_older_than(Duration::from_secs(3600))
+            .await
+            .is_empty());
+        assert_eq!(sessions.evict_older_than(Duration::ZERO).await.len(), 1);
+    }
 }

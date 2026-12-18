@@ -901,6 +901,396 @@ mod storage_tests {
         tokio::fs::remove_dir_all(root).await.unwrap();
     }
 
+    async fn state_in(root: &std::path::Path) -> crate::models::AppState {
+        let mut cfg = crate::config::Config::defaults();
+        cfg.storage_path = root.to_path_buf();
+        crate::build_state(&cfg).await.unwrap()
+    }
+
+    fn temp_root(tag: &str) -> std::path::PathBuf {
+        std::env::temp_dir().join(format!("almond-{tag}-{}", uuid::Uuid::new_v4()))
+    }
+
+    fn set_mtime(path: &std::path::Path, secs: u64) {
+        std::fs::File::options()
+            .write(true)
+            .open(path)
+            .unwrap()
+            .set_times(
+                std::fs::FileTimes::new()
+                    .set_modified(SystemTime::UNIX_EPOCH + Duration::from_secs(secs)),
+            )
+            .unwrap();
+    }
+
+    fn blob_path(layout: &StorageLayout, hash: &str) -> std::path::PathBuf {
+        layout.uploads.join(&hash[..1]).join(&hash[1..2]).join(hash)
+    }
+
+    /// Writes `hash` into uploads, indexes it, and returns where it lives.
+    async fn stored_upload(
+        state: &crate::models::AppState,
+        hash: &str,
+        body: &[u8],
+        mtime: u64,
+    ) -> std::path::PathBuf {
+        write_blob(&state.storage.uploads, hash, body).await;
+        let path = blob_path(&state.storage, hash);
+        set_mtime(&path, mtime);
+        path
+    }
+
+    #[tokio::test]
+    async fn capacity_cleanup_evicts_oldest_first_until_both_limits_hold() {
+        let root = temp_root("capacity");
+        let mut state = state_in(&root).await;
+        let hashes = [hash('1'), hash('2'), hash('3'), hash('4')];
+        for (i, h) in hashes.iter().enumerate() {
+            stored_upload(&state, h, &[b'x'; 10], 100 + i as u64).await;
+        }
+        build_file_index(&state.storage, &state.file_index)
+            .await
+            .unwrap();
+        let now = 1_000_000;
+
+        // Size limit only: 40 bytes stored, 25 allowed -> the two oldest go.
+        state.max_total_size = 25;
+        super::enforce_storage_limits_at(&state, now).await;
+        assert!(!state.file_index.contains(&hashes[0]).await);
+        assert!(!state.file_index.contains(&hashes[1]).await);
+        assert!(state.file_index.contains(&hashes[2]).await);
+        assert!(state.file_index.contains(&hashes[3]).await);
+        assert!(
+            !blob_path(&state.storage, &hashes[0]).exists(),
+            "bytes are removed too"
+        );
+
+        // File-count limit: one more must go even though the size limit is met.
+        state.max_total_files = 1;
+        super::enforce_storage_limits_at(&state, now).await;
+        assert!(!state.file_index.contains(&hashes[2]).await);
+        assert!(state.file_index.contains(&hashes[3]).await);
+
+        // Limits of 0 mean "unlimited": nothing further is evicted.
+        state.max_total_files = 0;
+        state.max_total_size = 0;
+        super::enforce_storage_limits_at(&state, now).await;
+        assert_eq!(state.file_index.stats().await.count, 1);
+
+        tokio::fs::remove_dir_all(root).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn capacity_cleanup_sacrifices_upstream_cache_before_uploads() {
+        let root = temp_root("capacity-origin");
+        let mut state = state_in(&root).await;
+        let (upload, cached) = (hash('a'), hash('b'));
+        // The upload is OLDER, yet the cache copy must still be evicted first.
+        stored_upload(&state, &upload, b"upload", 10).await;
+        write_blob(&state.storage.upstream_cache, &cached, b"cache!").await;
+        set_mtime(
+            &state
+                .storage
+                .upstream_cache
+                .join("b")
+                .join("b")
+                .join(&cached),
+            500,
+        );
+        build_file_index(&state.storage, &state.file_index)
+            .await
+            .unwrap();
+
+        state.max_total_files = 1;
+        super::enforce_storage_limits_at(&state, 1_000_000).await;
+
+        assert!(state.file_index.contains(&upload).await);
+        assert!(!state.file_index.contains(&cached).await);
+
+        tokio::fs::remove_dir_all(root).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn expired_blobs_are_deleted_and_emptied_shard_directories_are_pruned() {
+        let root = temp_root("expiry");
+        let state = state_in(&root).await;
+        let (expired, live) = (hash('e'), hash('f'));
+        let now = 5_000;
+        // The expiry is part of the stored file name.
+        write_blob(
+            &state.storage.uploads,
+            &format!("{expired}_{}", now - 1),
+            b"old",
+        )
+        .await;
+        write_blob(
+            &state.storage.uploads,
+            &format!("{live}_{}", now + 1),
+            b"new",
+        )
+        .await;
+        build_file_index(&state.storage, &state.file_index)
+            .await
+            .unwrap();
+        assert_eq!(state.file_index.stats().await.count, 2);
+
+        super::enforce_storage_limits_at(&state, now).await;
+
+        assert!(!state.file_index.contains(&expired).await);
+        assert!(state.file_index.contains(&live).await);
+        assert!(
+            !state.storage.uploads.join("e").join("e").exists(),
+            "emptied leaf shard directory removed"
+        );
+        // A parent only becomes empty once its leaf is gone, so it follows on the next pass.
+        super::enforce_storage_limits_at(&state, now).await;
+        assert!(
+            !state.storage.uploads.join("e").exists(),
+            "emptied parent shard directory removed"
+        );
+        assert!(
+            state.storage.uploads.join("f").exists(),
+            "occupied shard directory kept"
+        );
+        assert!(
+            state.storage.uploads.exists(),
+            "the root itself is never removed"
+        );
+
+        tokio::fs::remove_dir_all(root).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn migration_refuses_conflicting_duplicates_and_drops_identical_ones() {
+        let root = temp_root("migrate-conflict");
+        let layout = StorageLayout::new(root.clone());
+        initialize_storage(&layout).await.unwrap();
+        let (same, different) = (hash('a'), hash('b'));
+
+        // Legacy layout: <root>/<h0>/<h1>/<hash>. A previous run already moved
+        // both files to uploads/, with the same size for one and a different size for the other.
+        for h in [&same, &different] {
+            let legacy = root.join(&h[..1]).join(&h[1..2]);
+            tokio::fs::create_dir_all(&legacy).await.unwrap();
+            tokio::fs::write(legacy.join(h), b"1234").await.unwrap();
+        }
+        write_blob(&layout.uploads, &same, b"abcd").await;
+        write_blob(&layout.uploads, &different, b"longer").await;
+
+        let error = migrate_legacy_blobs(&layout).await.unwrap_err();
+        assert!(
+            matches!(&error, crate::error::AppError::IoError(m) if m.contains("Conflicting legacy migration files")),
+            "{error}"
+        );
+        // Nothing is overwritten when sizes disagree.
+        assert_eq!(
+            tokio::fs::read(blob_path(&layout, &different))
+                .await
+                .unwrap(),
+            b"longer"
+        );
+
+        // Without the conflict the resumed migration is idempotent and removes the duplicate source.
+        tokio::fs::remove_file(
+            root.join(&different[..1])
+                .join(&different[1..2])
+                .join(&different),
+        )
+        .await
+        .unwrap();
+        migrate_legacy_blobs(&layout).await.unwrap();
+        assert!(!root.join(&same[..1]).join(&same[1..2]).join(&same).exists());
+        assert_eq!(
+            tokio::fs::read(blob_path(&layout, &same)).await.unwrap(),
+            b"abcd"
+        );
+
+        tokio::fs::remove_dir_all(root).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn migration_ignores_everything_that_is_not_a_single_hex_shard_directory() {
+        let root = temp_root("migrate-ignore");
+        let layout = StorageLayout::new(root.clone());
+        initialize_storage(&layout).await.unwrap();
+        // A file named like a shard, a non-hex directory and a two-character one.
+        tokio::fs::write(root.join("a_file"), b"x").await.unwrap();
+        tokio::fs::write(root.join("c"), b"file named like a shard")
+            .await
+            .unwrap();
+        for dir in ["z", "ab"] {
+            tokio::fs::create_dir_all(root.join(dir).join("x"))
+                .await
+                .unwrap();
+            tokio::fs::write(root.join(dir).join("x").join(hash('a')), b"keep")
+                .await
+                .unwrap();
+        }
+
+        migrate_legacy_blobs(&layout).await.unwrap();
+
+        assert!(root.join("z").join("x").join(hash('a')).exists());
+        assert!(root.join("ab").join("x").join(hash('a')).exists());
+        assert!(root.join("c").is_file());
+        assert_eq!(std::fs::read_dir(&layout.uploads).unwrap().count(), 0);
+
+        tokio::fs::remove_dir_all(root).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn the_index_scan_skips_files_whose_names_are_not_blob_names() {
+        let root = temp_root("scan");
+        let layout = StorageLayout::new(root.clone());
+        initialize_storage(&layout).await.unwrap();
+        let good = hash('c');
+        write_blob(&layout.uploads, &format!("{good}.mp4"), b"video").await;
+        write_blob(&layout.uploads, "not-a-hash", b"junk").await;
+        write_blob(
+            &layout.uploads,
+            &format!("{}_notanumber", hash('d')),
+            b"junk",
+        )
+        .await;
+
+        let index = BlobIndex::new();
+        build_file_index(&layout, &index).await.unwrap();
+
+        assert_eq!(index.stats().await.count, 1);
+        let entry = index.get(&good).await.unwrap();
+        assert_eq!(entry.extension.as_deref(), Some("mp4"));
+        assert_eq!(entry.size, 5);
+        assert_eq!(entry.mime_type.as_deref(), Some("video/mp4"));
+
+        tokio::fs::remove_dir_all(root).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn abandoned_chunk_uploads_lose_their_files_and_fresh_ones_survive() {
+        use crate::models::{ChunkInfo, ChunkUploadKey};
+        use crate::services::chunk_sessions::{Commit, Reservation, SessionParams};
+
+        let root = temp_root("chunks");
+        let mut state = state_in(&root).await;
+        state.chunk_cleanup_timeout = Duration::ZERO;
+        let owner = nostr_sdk::prelude::Keys::generate().public_key();
+        let sha256 = hash('9');
+        let chunk_path = root.join("chunk-0");
+        tokio::fs::write(&chunk_path, b"data").await.unwrap();
+
+        let key = ChunkUploadKey {
+            pubkey: owner,
+            sha256: sha256.clone(),
+        };
+        let Reservation::Granted(ticket) = state.chunk_sessions.reserve(&key).await else {
+            panic!("reservation must be granted");
+        };
+        let params = SessionParams {
+            sha256: sha256.clone(),
+            owner,
+            upload_type: "media".into(),
+            upload_length: 100,
+            expiration: None,
+        };
+        let chunk = ChunkInfo {
+            offset: 0,
+            length: 4,
+            chunk_path: chunk_path.clone(),
+        };
+        assert!(matches!(
+            state.chunk_sessions.commit(ticket, &params, chunk).await,
+            Commit::Incomplete
+        ));
+
+        super::cleanup_abandoned_chunks(&state).await;
+
+        assert!(
+            !chunk_path.exists(),
+            "chunk bytes of an evicted session are deleted"
+        );
+        // The session is gone, so evicting again finds nothing.
+        assert!(state
+            .chunk_sessions
+            .evict_older_than(Duration::ZERO)
+            .await
+            .is_empty());
+
+        tokio::fs::remove_dir_all(root).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn orphaned_chunk_files_are_removed_only_after_the_timeout() {
+        let root = temp_root("orphans");
+        let mut state = state_in(&root).await;
+        let chunks = state.storage.temp.join("chunks");
+        tokio::fs::create_dir_all(&chunks).await.unwrap();
+        let (old, fresh) = (chunks.join("old"), chunks.join("fresh"));
+        tokio::fs::write(&old, b"x").await.unwrap();
+        tokio::fs::write(&fresh, b"x").await.unwrap();
+        set_mtime(&old, 1);
+
+        state.chunk_cleanup_timeout = Duration::from_secs(3600);
+        super::cleanup_abandoned_chunks(&state).await;
+
+        assert!(!old.exists(), "stale orphan removed");
+        assert!(fresh.exists(), "a file inside the timeout window is kept");
+
+        tokio::fs::remove_dir_all(root).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn only_expired_failed_lookups_and_server_list_entries_are_dropped() {
+        let root = temp_root("caches");
+        let mut state = state_in(&root).await;
+        state.blossom_server_list_cache_ttl = Duration::from_secs(60);
+        let now = std::time::Instant::now();
+        let long_ago = now.checked_sub(Duration::from_secs(7_200)).unwrap();
+
+        {
+            let mut failed = state.failed_upstream_lookups.write().await;
+            failed.insert("stale".into(), long_ago);
+            failed.insert("recent".into(), now);
+        }
+        super::cleanup_expired_failed_lookups(&state).await;
+        {
+            let failed = state.failed_upstream_lookups.read().await;
+            assert_eq!(failed.keys().collect::<Vec<_>>(), ["recent"]);
+        }
+
+        let (old_owner, new_owner) = (
+            nostr_sdk::prelude::Keys::generate().public_key(),
+            nostr_sdk::prelude::Keys::generate().public_key(),
+        );
+        {
+            let mut lists = state.blossom_server_lists.write().await;
+            lists.insert(old_owner, (vec!["https://old".into()], long_ago));
+            lists.insert(new_owner, (vec!["https://new".into()], now));
+        }
+        super::cleanup_expired_blossom_server_lists(&state).await;
+        let lists = state.blossom_server_lists.read().await;
+        assert_eq!(lists.keys().copied().collect::<Vec<_>>(), [new_owner]);
+
+        drop(lists);
+        tokio::fs::remove_dir_all(root).await.unwrap();
+    }
+
+    #[test]
+    fn blob_hashes_are_taken_from_names_with_an_optional_extension() {
+        let h = hash('a');
+        assert_eq!(super::get_sha256_hash_from_filename(&h), Some(h.as_str()));
+        assert_eq!(
+            super::get_sha256_hash_from_filename(&format!("{h}.mp4")),
+            Some(h.as_str())
+        );
+        assert_eq!(
+            super::get_sha256_hash_from_filename(&format!("{h}.tar.gz")),
+            Some(h.as_str())
+        );
+        assert_eq!(super::get_sha256_hash_from_filename(&"a".repeat(63)), None);
+        assert_eq!(super::get_sha256_hash_from_filename(&"a".repeat(65)), None);
+        assert_eq!(super::get_sha256_hash_from_filename(&"g".repeat(64)), None);
+        assert_eq!(super::get_sha256_hash_from_filename(""), None);
+    }
+
     #[cfg(feature = "cashu")]
     #[tokio::test]
     async fn paid_blobs_survive_expiration_and_capacity_cleanup() {
