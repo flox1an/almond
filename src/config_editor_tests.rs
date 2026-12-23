@@ -244,7 +244,7 @@ fn schema_names_match_config_arguments() {
     let code_names: BTreeSet<String> = Config::command()
         .get_arguments()
         .filter_map(clap::Arg::get_long)
-        .filter(|long| *long != "config")
+        .filter(|long| !matches!(*long, "config" | "check-config" | "print-config"))
         .map(crate::config::env_name)
         .collect();
 
@@ -252,6 +252,13 @@ fn schema_names_match_config_arguments() {
         schema_names, code_names,
         "config-editor.html's ALMOND_SCHEMA and the arguments in config.rs have diverged"
     );
+}
+
+#[test]
+fn legacy_upstream_mode_spelling_is_accepted_and_normalized() {
+    let cfg = try_config(&[("ALMOND_UPSTREAM_MODE", "redirect_and_cache")])
+        .expect("legacy redirect_and_cache must remain accepted");
+    assert_eq!(cfg.upstream_mode.as_str(), "redirect-and-cache");
 }
 
 // ---------------------------------------------------------------------------

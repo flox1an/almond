@@ -2,7 +2,10 @@
 
 Every flag has an environment variable: `ALMOND_` + the flag name upper-cased
 with `-` → `_`. The same names work in the process environment, in a dotenv
-config file (`--config <FILE>`, else `./.env`) and in Docker `-e` options:
+config file (`--config <FILE>`, else `./.env` in the working directory) and in
+Docker `-e` options. Use `almond --check-config` to validate and
+`almond --print-config` to print effective values with sources; secrets are
+masked in that output:
 
 ```dotenv
 # /etc/almond/almond.env
@@ -26,7 +29,7 @@ then optional managed settings and built-in defaults. See [Configuration overvie
 | Size | `<n><unit>` with `B`, `KiB`, `MiB`, `GiB`, `TiB` (case-insensitive, IEC only; `MB`/`GB` are rejected); bare `0` allowed |
 | Boolean | `true`/`false`, `yes`/`no`, `on`/`off`, `1`/`0`; on the CLI a bare `--tls-enabled` means true, `--list-enabled=false` disables |
 | List | Comma-separated; on the CLI also by repeating the flag |
-| Access mode | `off`, `public`, `wot`, `dvm` |
+| Access mode | `off`, `public`, `wot`, `dvm` (`dvm` only for upload/mirror) |
 
 ## Reference
 
@@ -36,8 +39,8 @@ then optional managed settings and built-in defaults. See [Configuration overvie
 | Setting | Default | Description |
 |---|---|---|
 | `ALMOND_BIND_ADDR` | `127.0.0.1:3000` | Listen address; use `0.0.0.0:3000` in a container or behind a proxy |
-| `ALMOND_PUBLIC_URL` | `http://127.0.0.1:3000` (`https://` with TLS) | Public origin used in blob descriptors; no trailing slash |
-| `ALMOND_CORS_ORIGINS` | – | Browser origins allowed to read discovery and metrics responses; blob `GET`/`HEAD` is always public |
+| `ALMOND_PUBLIC_URL` | `http://127.0.0.1:3000` (`https://` with TLS) | Public origin used in blob descriptors; no trailing slash; does not follow `ALMOND_BIND_ADDR` |
+| `ALMOND_CORS_ORIGINS` | – | Exact origins allowed to read `/config`, `/metrics`, `/_wot` and `/_upstream` cross-origin; `*` is **not** a wildcard; blob and standard Blossom endpoints allow any origin |
 | `ALMOND_ADMIN_NPUBS` | – | Root administrator public keys; administration is disabled without them |
 | `ALMOND_MANAGED_CONFIG` | – | Optional managed settings JSON file on a persistent directory mount |
 | `ALMOND_TLS_ENABLED` | `false` | Terminate TLS in Almond; leave off behind a TLS proxy |
@@ -70,20 +73,20 @@ then optional managed settings and built-in defaults. See [Configuration overvie
 
 | Setting | Default | Description |
 |---|---|---|
-| `ALMOND_UPLOAD_ACCESS` | `public` | Upload access mode |
-| `ALMOND_MIRROR_ACCESS` | `public` | Mirror access mode |
-| `ALMOND_REPORT_ACCESS` | `off` | BUD-09 report access mode |
+| `ALMOND_UPLOAD_ACCESS` | `public` | Upload access mode: `off`, `public`, `wot`, or `dvm` |
+| `ALMOND_MIRROR_ACCESS` | `public` | Mirror access mode: `off`, `public`, `wot`, or `dvm` |
+| `ALMOND_REPORT_ACCESS` | `off` | BUD-09 report access mode: `off`, `public`, or `wot` (`dvm` is rejected) |
 | `ALMOND_REPORT_ACTION` | `quarantine` | `quarantine` or `delete` |
-| `ALMOND_CUSTOM_ORIGIN_ACCESS` | `off` | Access mode for client upstream hints |
+| `ALMOND_CUSTOM_ORIGIN_ACCESS` | `off` | Client upstream hint mode: `off`, `public`, or `wot` (`dvm` is rejected) |
 | `ALMOND_LIST_ENABLED` | `true` | Serve `/list` |
 | `ALMOND_HOMEPAGE_ENABLED` | `true` | Serve the homepage |
-| `ALMOND_ALLOWED_NPUBS` | – | Allowlist; also the web-of-trust seed; required for delete |
+| `ALMOND_ALLOWED_NPUBS` | – | Allowlist; acts as a strict whitelist with `public`, is the web-of-trust seed, and is required for delete |
 | `ALMOND_AUTH_MAX_TTL` | `24h` | Maximum authorization lifetime; must be greater than zero |
 | `ALMOND_AUTH_CLOCK_SKEW` | `30s` | Tolerated client clock skew |
 | `ALMOND_AUTH_REQUIRE_SERVER_TAG` | `false` | Require a matching `server` tag in authorization events |
-| `ALMOND_DVM_KINDS` | – | DVM kinds admitted in `dvm` mode (e.g. `5207`); required when upload or mirror access is `dvm` |
-| `ALMOND_DVM_RELAYS` | – | Relays queried for DVM announcements |
-| `ALMOND_DVM_REFRESH_INTERVAL` | `5m` | DVM announcement refresh interval |
+| `ALMOND_DVM_KINDS` | – | DVM announcement kinds admitted in `dvm` mode (e.g. `5207`); required when upload or mirror access is `dvm`; `dvm` is not supported for report or custom-origin access |
+| `ALMOND_DVM_RELAYS` | – | WebSocket relays queried for DVM announcements; when unset, built-in seed relays are used (see below) |
+| `ALMOND_DVM_REFRESH_INTERVAL` | `5m` | DVM announcement refresh interval; must be greater than zero |
 
 **Uploads and mirrors**
 
@@ -118,10 +121,31 @@ then optional managed settings and built-in defaults. See [Configuration overvie
 | Setting | Default | Description |
 |---|---|---|
 | `ALMOND_METRICS_TOKEN` | – | Bearer token for `/metrics`; the endpoint returns `404` while unset |
-| `ALMOND_SERVE_FILES_PATH` | – | Directory of static files served alongside blobs |
-| `ALMOND_SERVE_FILES_MANIFEST_DIR` | `/tmp` | Manifest location when the served directory is not writable |
-| `ALMOND_SERVE_FILES_MANIFEST_NAME` | `manifest-sha256.txt` | SHA-256 manifest file name |
-| `ALMOND_SERVE_FILES_REFRESH_INTERVAL` | `1h` | Manifest rebuild interval |
+| `ALMOND_SERVE_FILES_PATH` | – | Directory of static files served at `GET /<sha256>` like blobs; the manifest and `.git` are not indexed |
+| `ALMOND_SERVE_FILES_MANIFEST_DIR` | `ALMOND_STORAGE_PATH` | Fallback directory for the sha256sum-compatible manifest when the served directory is not writable (persistent default, not `/tmp`) |
+| `ALMOND_SERVE_FILES_MANIFEST_NAME` | `manifest-sha256.txt` | Manifest file name; not served over HTTP |
+| `ALMOND_SERVE_FILES_REFRESH_INTERVAL` | `1h` | Manifest rebuild interval; `0` disables periodic refresh |
+
+### DVM relays when `ALMOND_DVM_RELAYS` is unset
+
+If `ALMOND_DVM_RELAYS` is empty, Almond queries the built-in seed relays:
+`wss://nos.lol`, `wss://nostr.mom`, `wss://purplepag.es`,
+`wss://purplerelay.com`, `wss://relay.nostr.band`, `wss://relay.snort.social`,
+`wss://relay.primal.net`, `wss://no.str.cr`, `wss://nostr21.com`,
+`wss://nostrue.com`, `wss://relay.nostr.bg`, `wss://nostr.bitcoiner.social`.
+The web-of-trust graph (`wot` mode) also uses this built-in relay set.
+
+### Static files and manifest
+
+With `ALMOND_SERVE_FILES_PATH` set, Almond indexes regular files recursively
+(skipping `.git` and the manifest) and serves them at the same
+`GET /<sha256>` path as blobs, content-addressed by SHA-256. This is useful for
+read-only media trees mounted alongside `ALMOND_STORAGE_PATH`. A
+`sha256sum`-compatible manifest is written in the served directory at each
+refresh; if that directory is read-only, it is written to
+`ALMOND_SERVE_FILES_MANIFEST_DIR`, which defaults to `ALMOND_STORAGE_PATH`
+(`./files` by default). The manifest is for external verification and is not
+served through HTTP.
 
 ## FIPS mesh
 

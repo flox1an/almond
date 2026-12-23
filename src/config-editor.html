@@ -13,7 +13,7 @@
     -->
     <meta
       http-equiv="Content-Security-Policy"
-      content="default-src 'none'; script-src 'sha256-gQqdig5Wxs0+uC9mEM+jbCYA6LN4CstApEfPRYMSD7A='; style-src 'sha256-2Ck2tdkHtv8ccbvsbudkOXqfqcR5nTQuua4gBQFU64w='; img-src data:; connect-src 'none'; font-src 'none'; media-src 'none'; object-src 'none'; worker-src 'none'; form-action 'none'; base-uri 'none'"
+      content="default-src 'none'; script-src 'sha256-DgZbIYD82Xs+T+vgFhqD4tMNP5MNNUEcadRJQNhtQKw='; style-src 'sha256-2Ck2tdkHtv8ccbvsbudkOXqfqcR5nTQuua4gBQFU64w='; img-src data:; connect-src 'none'; font-src 'none'; media-src 'none'; object-src 'none'; worker-src 'none'; form-action 'none'; base-uri 'none'"
     />
     <style>
       /*
@@ -475,8 +475,8 @@
       /* ALMOND_SCHEMA_JSON_START */
       const ALMOND_SCHEMA = [
         { "name": "ALMOND_BIND_ADDR", "category": "network", "kind": "socketaddr", "default": "127.0.0.1:3000", "empty": "like_unset", "probe": "0.0.0.0:8080", "help": "Address Almond listens on. Must be a literal IP:port \u2014 Rust's socket-address parser does not accept hostnames." },
-        { "name": "ALMOND_PUBLIC_URL", "category": "network", "kind": "url", "default": null, "conditionalDefault": true, "empty": "like_unset", "probe": "https://blossom.example.com", "help": "Public origin used in blob descriptors. No trailing slash. Defaults to http://127.0.0.1:3000, or https://127.0.0.1:3000 when ALMOND_TLS_ENABLED is true." },
-        { "name": "ALMOND_CORS_ORIGINS", "category": "network", "kind": "list", "default": null, "empty": "like_unset", "probe": "https://app.example.com", "help": "Comma-separated exact origins allowed to read discovery and metrics responses cross-origin. Blob GET/HEAD is always public regardless of this setting." },
+        { "name": "ALMOND_PUBLIC_URL", "category": "network", "kind": "url", "default": null, "conditionalDefault": true, "empty": "like_unset", "probe": "https://blossom.example.com", "help": "Public origin used in blob descriptors. No trailing slash. Defaults to http://127.0.0.1:3000, or https://127.0.0.1:3000 when ALMOND_TLS_ENABLED is true; it does not follow ALMOND_BIND_ADDR." },
+        { "name": "ALMOND_CORS_ORIGINS", "category": "network", "kind": "list", "default": null, "empty": "like_unset", "probe": "https://app.example.com", "help": "Comma-separated exact origins allowed to read /config, /metrics, /_wot and /_upstream cross-origin; * is not a wildcard. Blob and standard Blossom endpoints allow any origin." },
 
         { "name": "ALMOND_TLS_ENABLED", "category": "tls", "kind": "bool", "default": "false", "empty": "like_unset", "probe": "true", "help": "Set true only when Almond terminates TLS itself. Leave false behind a reverse proxy." },
         { "name": "ALMOND_TLS_CERT", "category": "tls", "kind": "path", "default": "./cert.pem", "empty": "like_unset", "probe": "/etc/almond/cert.pem", "help": "Certificate path, used only when ALMOND_TLS_ENABLED is true." },
@@ -493,10 +493,10 @@
         { "name": "ALMOND_S3_REGION", "category": "s3", "kind": "string", "default": "auto", "empty": "like_unset", "probe": "us-east-1", "help": "S3 signing region. Keep auto for Cloudflare R2; use the real region for AWS." },
         { "name": "ALMOND_S3_FORCE_PATH_STYLE", "category": "s3", "kind": "bool", "default": "false", "empty": "like_unset", "probe": "true", "help": "Address buckets by path (endpoint/bucket) instead of subdomain. Usually true for MinIO and Garage." },
 
-        { "name": "ALMOND_SERVE_FILES_PATH", "category": "serve_files", "kind": "path", "default": null, "empty": "like_unset", "probe": "./public", "help": "Optional directory of static files served alongside blobs." },
-        { "name": "ALMOND_SERVE_FILES_MANIFEST_DIR", "category": "serve_files", "kind": "path", "default": "/tmp", "empty": "like_unset", "probe": "/var/lib/almond", "help": "Fallback directory for the generated SHA-256 manifest when ALMOND_SERVE_FILES_PATH is read-only." },
-        { "name": "ALMOND_SERVE_FILES_MANIFEST_NAME", "category": "serve_files", "kind": "string", "default": "manifest-sha256.txt", "empty": "like_unset", "probe": "checksums.txt", "help": "File name of the generated SHA-256 manifest." },
-        { "name": "ALMOND_SERVE_FILES_REFRESH_INTERVAL", "category": "serve_files", "kind": "duration", "default": "1h", "empty": "like_unset", "probe": "1m", "help": "How often the static-file manifest is rebuilt, e.g. 30s, 5m, 1h." },
+        { "name": "ALMOND_SERVE_FILES_PATH", "category": "serve_files", "kind": "path", "default": null, "empty": "like_unset", "probe": "./public", "help": "Optional directory of static files served at /<sha256> like blobs; the generated SHA-256 manifest is excluded." },
+        { "name": "ALMOND_SERVE_FILES_MANIFEST_DIR", "category": "serve_files", "kind": "path", "default": null, "empty": "like_unset", "probe": "/var/lib/almond", "help": "Fallback directory for the generated SHA-256 manifest when ALMOND_SERVE_FILES_PATH is not writable. Defaults to ALMOND_STORAGE_PATH." },
+        { "name": "ALMOND_SERVE_FILES_MANIFEST_NAME", "category": "serve_files", "kind": "string", "default": "manifest-sha256.txt", "empty": "like_unset", "probe": "checksums.txt", "help": "File name of the sha256sum-compatible manifest written in the served directory or fallback." },
+        { "name": "ALMOND_SERVE_FILES_REFRESH_INTERVAL", "category": "serve_files", "kind": "duration", "default": "1h", "empty": "like_unset", "probe": "1m", "help": "How often the static-file manifest is rebuilt (e.g. 30s, 5m, 1h); 0 disables periodic refresh." },
 
         { "name": "ALMOND_STORAGE_MAX_SIZE", "category": "limits", "kind": "size", "default": "0", "empty": "like_unset", "probe": "1024MiB", "help": "Aggregate size limit across uploads and upstream-cache, e.g. 500GiB. 0 (default) = unlimited." },
         { "name": "ALMOND_STORAGE_MAX_FILES", "category": "limits", "kind": "number", "unit": "files", "default": "0", "empty": "like_unset", "probe": "10000", "help": "Aggregate completed-blob count limit. 0 (default) = unlimited." },
@@ -513,15 +513,15 @@
         { "name": "ALMOND_HLS_MIRROR_CONCURRENCY", "category": "limits", "kind": "number", "unit": "parallel fetches", "default": "4", "empty": "like_unset", "probe": "2", "help": "Parallel segment fetches for an explicit HLS mirror." },
 
         { "name": "ALMOND_UPSTREAM_SERVERS", "category": "upstream", "kind": "list", "default": null, "empty": "like_unset", "probe": "https://cdn.satellite.earth", "help": "Comma-separated trusted upstream Blossom origins. Leave unset to disable this source." },
-        { "name": "ALMOND_UPSTREAM_MODE", "category": "upstream", "kind": "enum", "values": ["proxy", "redirect", "redirect-and-cache"], "default": "proxy", "empty": "like_unset", "probe": "redirect", "help": "proxy streams while caching; redirect returns 302; redirect-and-cache returns 302 and fills the cache in the background." },
+        { "name": "ALMOND_UPSTREAM_MODE", "category": "upstream", "kind": "enum", "values": ["proxy", "redirect", "redirect-and-cache"], "aliases": { "redirect_and_cache": "redirect-and-cache" }, "default": "proxy", "empty": "like_unset", "probe": "redirect", "help": "proxy streams while caching; redirect returns 302; redirect-and-cache returns 302 and fills the cache in the background. Legacy redirect_and_cache is accepted and normalized." },
 
-        { "name": "ALMOND_UPLOAD_ACCESS", "category": "features", "kind": "enum", "values": ["off", "wot", "dvm", "public"], "default": "public", "empty": "like_unset", "probe": "wot", "help": "Who may upload. dvm requires ALMOND_DVM_KINDS." },
-        { "name": "ALMOND_MIRROR_ACCESS", "category": "features", "kind": "enum", "values": ["off", "wot", "dvm", "public"], "default": "public", "empty": "like_unset", "probe": "wot", "help": "Who may mirror. dvm requires ALMOND_DVM_KINDS." },
-        { "name": "ALMOND_CUSTOM_ORIGIN_ACCESS", "category": "features", "kind": "enum", "values": ["off", "wot", "dvm", "public"], "default": "off", "empty": "like_unset", "probe": "wot", "help": "Who may supply a custom upstream origin with an authorized request." },
+        { "name": "ALMOND_UPLOAD_ACCESS", "category": "features", "kind": "enum", "values": ["off", "wot", "dvm", "public"], "default": "public", "empty": "like_unset", "probe": "wot", "help": "Who may upload: off, public, wot or dvm. public becomes a strict whitelist when ALMOND_ALLOWED_NPUBS is set; wot adds the 2-hop follow graph; dvm requires ALMOND_DVM_KINDS." },
+        { "name": "ALMOND_MIRROR_ACCESS", "category": "features", "kind": "enum", "values": ["off", "wot", "dvm", "public"], "default": "public", "empty": "like_unset", "probe": "wot", "help": "Who may mirror: off, public, wot or dvm. dvm requires ALMOND_DVM_KINDS." },
+        { "name": "ALMOND_CUSTOM_ORIGIN_ACCESS", "category": "features", "kind": "enum", "values": ["off", "wot", "public"], "default": "off", "empty": "like_unset", "probe": "wot", "help": "Who may supply client upstream hints (?origin, ?xs, ?server): off, public or wot; dvm is rejected." },
         { "name": "ALMOND_LIST_ENABLED", "category": "features", "kind": "bool", "default": "true", "empty": "like_unset", "probe": "false", "help": "/list endpoint." },
         { "name": "ALMOND_HOMEPAGE_ENABLED", "category": "features", "kind": "bool", "default": "true", "empty": "like_unset", "probe": "false", "help": "Controls the homepage. This editor is served by Almond on the same flag \u2014 disabling it also disables the /config route on that server." },
 
-        { "name": "ALMOND_REPORT_ACCESS", "category": "reports", "kind": "enum", "values": ["off", "wot", "dvm", "public"], "default": "off", "empty": "like_unset", "probe": "public", "help": "Who may submit reports." },
+        { "name": "ALMOND_REPORT_ACCESS", "category": "reports", "kind": "enum", "values": ["off", "wot", "public"], "default": "off", "empty": "like_unset", "probe": "public", "help": "Who may submit BUD-09 reports: off, public or wot; dvm is rejected." },
         { "name": "ALMOND_REPORT_ACTION", "category": "reports", "kind": "enum", "values": ["quarantine", "delete"], "default": "quarantine", "empty": "like_unset", "probe": "delete", "help": "quarantine moves a reported blob to quarantine/; delete removes it." },
 
         { "name": "ALMOND_CASHU_PAID", "category": "paid", "kind": "list", "values": ["upload", "mirror", "download"], "default": null, "empty": "like_unset", "probe": "upload", "help": "Comma-separated operations that require payment (BUD-07): upload, mirror, download. Requires ALMOND_CASHU_MINT." },
@@ -531,11 +531,11 @@
 
         { "name": "ALMOND_SERVER_LIST_CACHE_TTL", "category": "filters", "kind": "duration", "default": "24h", "empty": "like_unset", "probe": "12h", "help": "How long an author's Blossom server list is cached locally." },
 
-        { "name": "ALMOND_DVM_KINDS", "category": "dvm", "kind": "list_u16", "default": null, "empty": "like_unset", "probe": "5207", "help": "Comma-separated Nostr event kinds. Required when ALMOND_UPLOAD_ACCESS or ALMOND_MIRROR_ACCESS is dvm." },
-        { "name": "ALMOND_DVM_RELAYS", "category": "dvm", "kind": "list", "default": null, "empty": "like_unset", "probe": "wss://nos.lol", "help": "Comma-separated relays polled for DVM job requests." },
-        { "name": "ALMOND_DVM_REFRESH_INTERVAL", "category": "dvm", "kind": "duration", "default": "5m", "empty": "like_unset", "probe": "10m", "help": "How often the DVM-authorized pubkey set is refreshed." },
+        { "name": "ALMOND_DVM_KINDS", "category": "dvm", "kind": "list_u16", "default": null, "empty": "like_unset", "probe": "5207", "help": "Comma-separated Nostr event kinds (e.g. 5207). Required when ALMOND_UPLOAD_ACCESS or ALMOND_MIRROR_ACCESS is dvm." },
+        { "name": "ALMOND_DVM_RELAYS", "category": "dvm", "kind": "list", "default": null, "empty": "like_unset", "probe": "wss://nos.lol", "help": "Comma-separated WebSocket relays queried for DVM announcements. Leave unset to use the built-in seed relays." },
+        { "name": "ALMOND_DVM_REFRESH_INTERVAL", "category": "dvm", "kind": "duration", "nonZero": true, "default": "5m", "empty": "like_unset", "probe": "10m", "help": "How often the DVM-authorized pubkey set is refreshed. Must be greater than zero." },
 
-        { "name": "ALMOND_ALLOWED_NPUBS", "category": "auth", "kind": "list_npub", "default": null, "empty": "like_unset", "probe": "npub1klr0dy2ul2dx9llk58czvpx73rprcmrvd5dc7ck8esg8f8es06qs427gxc", "help": "Comma-separated allowed npubs. When non-empty, restricts public upload/mirror access to this list. An invalid npub stops Almond at startup \u2014 this editor checks the bech32 checksum, but (unlike Almond) does not verify the decoded bytes are a valid secp256k1 point." },
+        { "name": "ALMOND_ALLOWED_NPUBS", "category": "auth", "kind": "list_npub", "default": null, "empty": "like_unset", "probe": "npub1klr0dy2ul2dx9llk58czvpx73rprcmrvd5dc7ck8esg8f8es06qs427gxc", "help": "Comma-separated allowlisted npubs. With public mode this is a strict whitelist; it is also the web-of-trust root list and is required for delete. An invalid npub stops Almond at startup \u2014 this editor checks the bech32 checksum, but (unlike Almond) does not verify the decoded bytes are a valid secp256k1 point." },
         { "name": "ALMOND_ADMIN_NPUBS", "category": "auth", "kind": "list_npub", "default": null, "empty": "like_unset", "probe": "npub1klr0dy2ul2dx9llk58czvpx73rprcmrvd5dc7ck8esg8f8es06qs427gxc", "help": "Root administrator public keys. When unset, admin access is disabled. These keys cannot be changed in the browser." },
         { "name": "ALMOND_AUTH_MAX_TTL", "category": "auth", "kind": "duration", "nonZero": true, "default": "24h", "empty": "like_unset", "probe": "1h", "help": "Maximum validity window of an authorization event. Must be greater than zero." },
         { "name": "ALMOND_AUTH_CLOCK_SKEW", "category": "auth", "kind": "duration", "default": "30s", "empty": "like_unset", "probe": "1m", "help": "Tolerated clock skew when validating authorization timestamps." },
@@ -561,6 +561,12 @@
       ];
 
       const SCHEMA_BY_NAME = Object.fromEntries(ALMOND_SCHEMA.map((f) => [f.name, f]));
+
+      function canonicalEnumValue(f, value) {
+        return f && f.aliases && Object.prototype.hasOwnProperty.call(f.aliases, value)
+          ? f.aliases[value]
+          : value;
+      }
 
       /* ======================================================================
        * DOTENV PARSER
@@ -976,9 +982,13 @@
             diagUnknown.push(key);
             continue;
           }
+          const schemaField = SCHEMA_BY_NAME[key];
+          const normalizedValue = schemaField.kind === "enum"
+            ? canonicalEnumValue(schemaField, entry.value)
+            : entry.value;
           fieldStates[key] = {
             enabled: true,
-            value: entry.value,
+            value: normalizedValue,
             hasReference: entry.hasReference,
             showSecret: false,
           };
@@ -1109,7 +1119,8 @@
           case "secret":
             return null;
           case "enum": {
-            if (!f.values.includes(value)) {
+            const canonical = canonicalEnumValue(f, value);
+            if (!f.values.includes(canonical)) {
               return "must be one of: " + f.values.join(", ");
             }
             return null;
@@ -1283,7 +1294,7 @@
         if (listLen("ALMOND_CORS_ORIGINS") > 0) {
           findings.push({
             severity: "info",
-            text: "ALMOND_CORS_ORIGINS is set \u2014 those origins can read discovery and metrics responses cross-origin.",
+            text: "ALMOND_CORS_ORIGINS is set \u2014 those exact origins can read internal endpoints (/config, /metrics, /_wot, /_upstream) cross-origin; * is not a wildcard.",
           });
         }
 
@@ -2111,6 +2122,8 @@
           assertEq(parseSize("100"), null);
           assertEq(validateFieldValue(SCHEMA_BY_NAME.ALMOND_AUTH_MAX_TTL, "0"), "must be greater than zero");
           assertEq(validateFieldValue(SCHEMA_BY_NAME.ALMOND_UPLOAD_MAX_AGE, "0"), null);
+          assertEq(validateFieldValue(SCHEMA_BY_NAME.ALMOND_UPSTREAM_MODE, "redirect_and_cache"), null);
+          assertEq(canonicalEnumValue(SCHEMA_BY_NAME.ALMOND_UPSTREAM_MODE, "redirect_and_cache"), "redirect-and-cache");
         });
 
         add("chunk size may not exceed blob size, compared in bytes", () => {
