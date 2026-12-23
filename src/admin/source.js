@@ -746,17 +746,17 @@ const SETTINGS = {
   cors_origins: { tab: 'basics', advanced: true, label: 'Websites that may read server statistics', kind: 'list', item: 'website', help: 'Files can always be shown on any website. This is only about technical information.' },
   metrics_token: { tab: 'basics', advanced: true, label: 'Password for monitoring', kind: 'secret', generate: true, when: () => featureOn('monitoring'), required: () => featureOn('monitoring'), help: 'Enter it in your monitoring tool as the bearer token for /metrics. Copy it before you save; it is not shown again.' },
   serve_files_manifest_name: { tab: 'basics', advanced: true, label: 'Name of the checksum list for static files', kind: 'text', when: () => valueOf('serve_files_path') !== '' },
-  serve_files_refresh_interval: { tab: 'basics', advanced: true, label: 'Look for new static files every', kind: 'duration', options: ['1m', '10m', '1h', '1d'], min: 1, when: () => valueOf('serve_files_path') !== '' },
+  serve_files_refresh_interval: { tab: 'basics', advanced: true, label: 'Look for new static files every', kind: 'duration', options: ['1m', '10m', '1h', '1d', '0'], zero: 'Never', when: () => valueOf('serve_files_path') !== '' },
 
   upload_access: { tab: 'people', label: 'Who can upload files?', kind: 'access' },
-  allowed_npubs: { tab: 'people', label: 'Your list of people', kind: 'list', item: 'person', required: () => needsPeople(), missing: 'Add at least one person to your list, otherwise nobody can upload.', help: 'Used by the choices above and below. Only people on this list can delete files from their Nostr apps.' },
+  allowed_npubs: { tab: 'people', label: 'Your list of people', kind: 'list', item: 'person', required: () => needsPeople(), missing: 'Add at least one person to your list. A choice you made under People depends on it.', help: 'Used by the choices above and below. Only people on this list can delete files from their Nostr apps.' },
   mirror_access: { tab: 'people', label: 'Who can copy files here from other servers?', kind: 'access', help: 'Apps use this to keep a second copy of a file. Usually the same as uploading.' },
   report_access: { tab: 'people', label: 'Can files be reported?', kind: 'choice', options: () => [
     ['off', 'No'],
     ['public', 'Yes, by anyone', 'Nothing happens to the file until you decide under Reports.'],
-    ['wot', 'Only by people on your list', 'Almond acts right away, without asking you.'],
-  ], read: (value) => (value === 'dvm' ? 'wot' : value) },
-  report_action: { tab: 'people', label: 'What happens to a reported file?', kind: 'choice', when: () => ['wot', 'dvm'].includes(valueOf('report_access')), options: () => [
+    ['wot', 'Only by your list and their network', 'Almond acts right away, without asking you.'],
+  ] },
+  report_action: { tab: 'people', label: 'What happens to a reported file?', kind: 'choice', when: () => valueOf('report_access') === 'wot', options: () => [
     ['quarantine', 'Take it offline', 'You can bring it back later.'],
     ['delete', 'Delete it', 'This cannot be undone.'],
   ] },
@@ -767,7 +767,7 @@ const SETTINGS = {
     ['off', 'No'],
     ['wot', 'Yes, with a check', 'If a link names a person instead of a server, that person must be on your list or in its network.'],
     ['public', 'Yes', 'Anyone can make this server fetch a file from elsewhere.'],
-  ], read: (value) => (value === 'dvm' ? 'public' : value) },
+  ] },
   auth_require_server_tag: { tab: 'people', advanced: true, label: 'Only accept permissions made for this server', kind: 'bool', help: 'Safer, but some older apps stop working.' },
   auth_max_ttl: { tab: 'people', advanced: true, label: 'Longest time an upload permission may be valid', kind: 'duration', options: ['1h', '12h', '24h', '7d'], min: 1 },
   auth_clock_skew: { tab: 'people', advanced: true, label: 'Accept clocks that are wrong by', kind: 'duration', options: ['10s', '30s', '1m', '5m'] },
@@ -798,7 +798,7 @@ const SETTINGS = {
     ['redirect', 'Only send the visitor there', 'Uses no disk space.'],
   ] },
   upstream_cache_ttl: { tab: 'others', label: 'How long are these copies kept?', kind: 'duration', options: ['1h', '1d', '7d', '30d', '0'], zero: 'As long as there is space', when: () => usesUpstream() && valueOf('upstream_mode') !== 'redirect' },
-  upstream_max_download_size: { tab: 'others', label: 'Largest file to keep a copy of', kind: 'size', options: ['25MiB', '100MiB', '500MiB', '1GiB'], when: () => usesUpstream() && valueOf('upstream_mode') !== 'redirect', hint: (v) => `Enough for ${mediaExample(v, true)}. Larger files are still delivered, but not kept.` },
+  upstream_max_download_size: { tab: 'others', label: 'Largest file to keep a copy of', kind: 'size', options: ['25MiB', '100MiB', '500MiB', '1GiB', '0'], zero: 'Same as for uploads', when: () => usesUpstream() && valueOf('upstream_mode') !== 'redirect', hint: (v) => (v ? `Enough for ${mediaExample(v, true)}. Larger files are still delivered, but not kept.` : '') },
   hls_mirror_concurrency: { tab: 'others', advanced: true, label: 'Video parts copied at the same time', kind: 'number', options: ['2', '4', '8'], help: 'For streaming videos that consist of many small files.' },
 
   cashu_paid: { tab: 'payments', label: 'What costs money?', kind: 'checks', options: [['upload', 'Uploading a file'], ['mirror', 'Copying a file here from another server'], ['download', 'Downloading a file']], when: () => featureOn('payments'), required: () => featureOn('payments') },
@@ -872,7 +872,7 @@ const FEATURES = {
 const featureOn = (id) => view.features.get(id) ?? FEATURES[id].stored();
 const newPassword = () => Array.from(crypto.getRandomValues(new Uint8Array(24)), (b) => b.toString(16).padStart(2, '0')).join('');
 const usesBucket = () => featureOn('bucket');
-const needsPeople = () => ['upload_access', 'mirror_access'].some((name) => ['list', 'wot'].includes(accessChoice(name, valueOf(name))));
+const needsPeople = () => valueOf('report_access') === 'wot' || ['upload_access', 'mirror_access'].some((name) => ['list', 'wot'].includes(accessChoice(name, valueOf(name))));
 const isMissing = (name) => Boolean(SETTINGS[name].required?.()) && !(SETTINGS[name].kind === 'secret' ? hasSecret(name) : valueOf(name) !== '');
 
 function measure(value, units) {
@@ -966,7 +966,7 @@ function describe(name, value) {
   if (kind === 'secret') return value === null || value === '' ? 'none' : 'new value';
   if (kind === 'bool') return truthy(value) ? 'on' : 'off';
   if (kind === 'access') return accessOptions(name).find(([id]) => id === accessChoice(name, value))?.[1] ?? text(value);
-  if (kind === 'choice') return options().find(([id]) => id === (SETTINGS[name].read?.(choice(value)) ?? choice(value)))?.[1] ?? text(value);
+  if (kind === 'choice') return options().find(([id]) => id === choice(value))?.[1] ?? text(value);
   if (kind === 'checks') return options.filter(([id]) => lines(text(value)).includes(id)).map(([, label]) => label.toLowerCase()).join(', ') || 'nothing';
   if (kind === 'list') return text(value) ? plural(lines(text(value)).length, 'entry').replace('entrys', 'entries') : 'empty';
   if (['size', 'duration', 'number'].includes(kind)) return readable(name, value);
@@ -1249,7 +1249,7 @@ function secretInput(name, disabled) {
 }
 
 function settingControl(name, disabled) {
-  const { kind, label, options, placeholder, read } = SETTINGS[name];
+  const { kind, label, options, placeholder } = SETTINGS[name];
   const value = valueOf(name);
   switch (kind) {
     case 'bool':
@@ -1257,7 +1257,7 @@ function settingControl(name, disabled) {
     case 'access':
       return optionList(name, accessOptions(), accessChoice(name, value), disabled, (id) => pickAccess(name, id));
     case 'choice':
-      return optionList(name, options(), read ? read(value) : value, disabled, (id) => pick(name, id));
+      return optionList(name, options(), value, disabled, (id) => pick(name, id));
     case 'checks': {
       const selected = lines(value);
       return h('div', { class: 'option-list' }, options.map(([id, optionLabel]) => h('label', { class: 'option' },
@@ -1414,7 +1414,7 @@ function showProblem({ name, tab, message }) {
   throw new Error(message);
 }
 /** Server messages name command-line flags; use the labels shown here. */
-const plainError = (message) => message.replace(/'?(?:--|ALMOND_)([a-z0-9_-]+)(?: <[^>]*>)?'?/gi, (whole, flag) => {
+const plainError = (message) => message.replace(/(?:--[a-z0-9-]+ \/ )?'?(?:--|ALMOND_)([a-z0-9_-]+)(?: <[^>]*>)?'?/gi, (whole, flag) => {
   const known = SETTINGS[flag.toLowerCase().replaceAll('-', '_')];
   return known ? `"${known.label}"` : whole;
 });

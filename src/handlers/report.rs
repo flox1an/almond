@@ -130,10 +130,16 @@ pub async fn report_blob(
         StatusCode::BAD_REQUEST
     })?;
 
-    // Reports can only perform a destructive state transition under the same
-    // explicit whitelist required by DELETE.  Public reports are accepted as
-    // non-destructive signals after signature validation below.
-    let is_allowed = state.allowed_pubkeys.contains(&reporter_pubkey);
+    // Reports can only perform a destructive state transition under an
+    // explicit whitelist or, in wot mode, the allowlisted follow graph. Public
+    // reports are accepted as non-destructive signals after signature
+    // validation below. dvm is rejected by Config::validate.
+    let is_allowed = match state.feature_report_enabled {
+        FeatureMode::Wot => {
+            crate::services::auth::is_pubkey_authorized(&reporter_pubkey, &state).await
+        }
+        _ => state.allowed_pubkeys.contains(&reporter_pubkey),
+    };
 
     // Parse the full event and verify signature
     let event_json = serde_json::to_string(&serde_json::json!({

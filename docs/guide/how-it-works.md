@@ -60,6 +60,17 @@ persistent storage and back them up together. Never delete pending payment
 records after an ambiguous mint timeout; retry the same payment rather than
 submitting a new token.
 
+## Static files and manifests
+
+Set `ALMOND_SERVE_FILES_PATH` to also serve files from a local directory. Files
+are indexed by SHA-256 and served at `GET /<sha256>` (the same path as blobs);
+`.git` and the manifest are skipped. A `sha256sum`-compatible manifest is
+rebuilt every `ALMOND_SERVE_FILES_REFRESH_INTERVAL` (`1h`; `0` disables periodic
+refresh). It is written into the served directory, or into
+`ALMOND_SERVE_FILES_MANIFEST_DIR` when that directory is not writable; the
+fallback defaults to `ALMOND_STORAGE_PATH`, not `/tmp`, so it survives
+systemd's `PrivateTmp` and is persistent. The manifest is not served over HTTP.
+
 ## Access control
 
 Every write carries a Nostr kind `24242` authorization event in the
@@ -69,20 +80,25 @@ mode:
 | Mode | Who is allowed |
 |---|---|
 | `off` | Nobody; the endpoint is disabled |
-| `public` | Any valid signature; only allowlisted npubs if `ALMOND_ALLOWED_NPUBS` is set |
-| `wot` | Allowlisted npubs and their web of trust |
-| `dvm` | Allowlisted npubs and DVMs announcing one of `ALMOND_DVM_KINDS` on `ALMOND_DVM_RELAYS` |
+| `public` | Any valid signature; if `ALMOND_ALLOWED_NPUBS` is set, only those npubs (strict whitelist) |
+| `wot` | Allowlisted npubs and their 2-hop web of trust |
+| `dvm` | Allowlisted npubs and DVMs announcing one of `ALMOND_DVM_KINDS`; upload/mirror only |
 
 | Endpoint | Setting | Default |
 |---|---|---|
 | Upload | `ALMOND_UPLOAD_ACCESS` | `public` |
 | Mirror | `ALMOND_MIRROR_ACCESS` | `public` |
-| Report (BUD-09) | `ALMOND_REPORT_ACCESS` | `off` |
-| Client upstream hints (`?origin=`, `?xs=`, `?as=`) | `ALMOND_CUSTOM_ORIGIN_ACCESS` | `off` |
+| Report (BUD-09) | `ALMOND_REPORT_ACCESS` | `off` (`off`, `public`, `wot`; `dvm` rejected) |
+| Client upstream hints (`?origin=`, `?xs=`, `?as=`) | `ALMOND_CUSTOM_ORIGIN_ACCESS` | `off` (`off`, `public`, `wot`; `dvm` rejected) |
 
 - **Web of trust** is built automatically when any mode is `wot`: a 2-hop follow
-  graph of the `ALMOND_ALLOWED_NPUBS` accounts, fetched from Nostr relays. For
-  client hints, `wot` checks the `?as=` author against it.
+  graph of the `ALMOND_ALLOWED_NPUBS` accounts, fetched from built-in public
+  seed relays. For client hints, `wot` checks the `?as=` author against it.
+  For reports, `wot` allows allowlisted npubs and accounts in that graph.
+- **DVM** applies to upload and mirror only. DVMs are pubkeys announcing one of
+  `ALMOND_DVM_KINDS` in a kind 31990 event; when `ALMOND_DVM_RELAYS` is empty,
+  the built-in seed relays are queried. `dvm` is rejected for reports and
+  custom-origin hints because those endpoints do not use DVM authorization.
 - **Delete** is never open: only npubs in `ALMOND_ALLOWED_NPUBS` may delete, and
   only with a signed, single-use BUD-11 authorization bound to the blob hash.
   Without an allowlist, delete is refused.

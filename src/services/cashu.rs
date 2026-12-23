@@ -39,6 +39,16 @@ pub enum PaidOperation {
 }
 
 impl PaidOperation {
+    /// CLI-visible name.
+    #[must_use]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Upload => "upload",
+            Self::Mirror => "mirror",
+            Self::Download => "download",
+        }
+    }
+
     fn is_paid(self, state: &crate::models::AppState) -> bool {
         match self {
             Self::Upload => state.feature_paid_upload,

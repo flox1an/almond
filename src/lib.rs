@@ -525,6 +525,7 @@ pub async fn build_state(
     cfg.check()?;
     let needs_relays = cfg.upload_access.requires_wot()
         || cfg.mirror_access.requires_wot()
+        || cfg.report_access.requires_wot()
         || cfg.custom_origin_access.is_enabled()
         || cfg.upload_access.requires_dvm()
         || cfg.mirror_access.requires_dvm();
@@ -601,7 +602,7 @@ pub async fn build_state(
             path,
             &cfg.serve_files_manifest_name,
             &serve_file_index,
-            &cfg.serve_files_manifest_dir,
+            &cfg.serve_files_manifest_dir(),
         )
         .await
         {
@@ -707,7 +708,7 @@ pub async fn build_state(
         file_index,
         serve_file_index,
         serve_files_path: cfg.serve_files_path.clone(),
-        serve_files_manifest_dir: cfg.serve_files_manifest_dir.clone(),
+        serve_files_manifest_dir: cfg.serve_files_manifest_dir(),
         serve_files_manifest_name: cfg.serve_files_manifest_name.clone(),
         serve_files_refresh_interval_secs: cfg.serve_files_refresh_interval.as_secs(),
         cors_allowed_origins: cfg.cors_origins.clone(),
@@ -796,6 +797,7 @@ pub fn spawn_background_tasks(state: &AppState) -> JoinSet<()> {
     // Only spawn jobs whose features are enabled.
     if state.feature_upload_enabled.requires_wot()
         || state.feature_mirror_enabled.requires_wot()
+        || state.feature_report_enabled.requires_wot()
         || state.feature_custom_upstream_origin_enabled.requires_wot()
     {
         start_trust_network_refresh_job(&mut tasks, state.clone());

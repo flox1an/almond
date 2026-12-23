@@ -27,11 +27,12 @@ pub enum Intake {
 /// An upstream fetch is additionally bounded by
 /// `MAX_UPSTREAM_DOWNLOAD_SIZE_MB`, but can never exceed the ceiling — which
 /// the upstream download path used to, because it applied only its own bound.
+/// An upstream bound of 0 means "no bound of its own".
 const fn resolve_limit(max_blob_bytes: u64, max_upstream_bytes: u64, intake: Intake) -> u64 {
     match intake {
         Intake::ClientUpload => max_blob_bytes,
         Intake::UpstreamFetch => {
-            if max_upstream_bytes < max_blob_bytes {
+            if max_upstream_bytes != 0 && max_upstream_bytes < max_blob_bytes {
                 max_upstream_bytes
             } else {
                 max_blob_bytes
@@ -95,6 +96,14 @@ mod tests {
         // The upstream bound is irrelevant to something a client is pushing.
         assert_eq!(
             resolve_limit(100 * MIB, 10 * MIB, Intake::ClientUpload),
+            100 * MIB
+        );
+    }
+
+    #[test]
+    fn a_zero_upstream_bound_leaves_only_the_absolute_ceiling() {
+        assert_eq!(
+            resolve_limit(100 * MIB, 0, Intake::UpstreamFetch),
             100 * MIB
         );
     }
