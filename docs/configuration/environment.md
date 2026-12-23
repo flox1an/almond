@@ -38,8 +38,9 @@ then optional managed settings and built-in defaults. See [Configuration overvie
 | `ALMOND_BIND_ADDR` | `127.0.0.1:3000` | Listen address; use `0.0.0.0:3000` in a container or behind a proxy |
 | `ALMOND_PUBLIC_URL` | `http://127.0.0.1:3000` (`https://` with TLS) | Public origin used in blob descriptors; no trailing slash |
 | `ALMOND_CORS_ORIGINS` | – | Browser origins allowed to read discovery and metrics responses; blob `GET`/`HEAD` is always public |
-| `ALMOND_ADMIN_NPUBS` | – | Root administrator public keys; administration is disabled without them |
-| `ALMOND_MANAGED_CONFIG` | – | Optional managed settings JSON file on a persistent directory mount |
+| `ALMOND_ADMIN_ENABLED` | `true` | Serve the [admin console](/configuration/admin) and its API; `false` removes every `/admin` route and ignores `config.json` |
+| `ALMOND_ADMIN_NPUBS` | – | Root administrator public keys; without them the first start logs a one-time setup token |
+| `ALMOND_MANAGED_CONFIG` | `<storage path>/config.json` | File the admin console saves settings to; `none` disables it |
 | `ALMOND_TLS_ENABLED` | `false` | Terminate TLS in Almond; leave off behind a TLS proxy |
 | `ALMOND_TLS_CERT` / `ALMOND_TLS_KEY` | `./cert.pem` / `./key.pem` | Certificate and private key |
 | `ALMOND_TLS_SELF_SIGNED` | `false` | Generate a self-signed pair when the files are missing; development only |

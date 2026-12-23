@@ -5,7 +5,7 @@ Settings resolve from these sources, highest precedence first:
 1. command-line flag (`--upload-access wot`)
 2. process environment (`ALMOND_UPLOAD_ACCESS=wot`)
 3. config file (dotenv format, same `ALMOND_*` names)
-4. optional managed settings file, for permitted settings
+4. `config.json`, written by the [admin console](/configuration/admin)
 5. built-in default
 
 ```bash
@@ -16,10 +16,9 @@ almond --config /etc/almond/almond.env --bind-addr 0.0.0.0:3000
   without it, `./.env` is loaded when present. Values in the file never override
   real environment variables. [`.env.example`](https://github.com/flox1an/almond/blob/main/.env.example)
   documents every setting and is a good starting point.
-- **Managed settings:** opt in with `--managed-config <FILE>`; use a persistent
-  directory mount. Browser saves require a restart, except collaborator changes.
-  A single Almond instance may write the file. Stop Almond before manual edits;
-  an external editor can race the revision check and atomic replacement.
+- **Admin console:** settings saved in the browser go to
+  `<storage path>/config.json` and apply without a restart. Switch the console
+  off with `ALMOND_ADMIN_ENABLED=false`. See [Admin console](/configuration/admin).
 - **Name mapping:** env name = `ALMOND_` + flag name upper-cased with `-` → `_`
   (`--chunk-max-sessions-per-pubkey` ↔ `ALMOND_CHUNK_MAX_SESSIONS_PER_PUBKEY`),
   so flags and environment variables can never drift apart.
@@ -35,6 +34,8 @@ almond --config /etc/almond/almond.env --bind-addr 0.0.0.0:3000
 
 Where to next:
 
+- [Admin console](/configuration/admin) — first-run setup, browser settings and
+  headless mode
 - [Command-line flags](/configuration/cli) — examples and CLI-specific syntax
 - [Environment variables](/configuration/environment) — value formats, full
   reference and the pre-0.5 migration table

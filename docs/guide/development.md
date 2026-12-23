@@ -42,6 +42,21 @@ A non-blocking CI step reports `unwrap()`/`expect()` in shipped code
 (`cargo clippy --lib --bins -- -W clippy::unwrap_used -W clippy::expect_used`).
 New request-path uses need a reason; test code is exempt (`clippy.toml`).
 
+## Admin console
+
+The console in `src/admin/` is plain HTML and CSS plus `source.js`, bundled into
+`app.js` with esbuild. The bundle is committed and embedded in the binary, so
+rebuild it after every change to `source.js`:
+
+```bash
+cd src/admin
+npm ci
+npm run build
+```
+
+Every setting that can be changed in the browser needs an entry in `SETTINGS` in
+`source.js`; a unit test checks this.
+
 ## Documentation
 
 This site is built with [VitePress](https://vitepress.dev) from `docs/`.

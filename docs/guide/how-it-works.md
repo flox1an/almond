@@ -100,10 +100,10 @@ from the single mint in `ALMOND_CASHU_MINT` and are received into the wallet at
 `ALMOND_CASHU_WALLET_PATH`. Payments apply on top of the access mode. Builds
 without the `cashu` feature refuse to start with paid operations configured.
 
-With paid uploads enabled, the homepage offers a Cashu upload and extension
-flow. Pricing is per MiB for each started 30-day period; `X-Expiration` selects
+Uploads are paid from a Nostr app that supports BUD-07. With paid uploads enabled,
+visitors can also pay at `/renew` to keep a stored file longer. Pricing is per MiB for each started 30-day period; `X-Expiration` selects
 an absolute deadline within one year, or defaults to 30 days. The Mint is a
-custodian: choose one you trust. The administrative interface at `/admin/`
+custodian: choose one you trust. The [admin console](/configuration/admin) at `/admin/`
 can export earned funds as a Cashu token and inspect or reclaim pending exports.
 Use HTTPS (or a local tunnel) and back up the wallet database and seed before
 accepting funds.

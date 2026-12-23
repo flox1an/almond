@@ -104,6 +104,11 @@ This document provides a comprehensive overview of the Almond project, compiled 
 - **Auth**: ❌ Not required
 - **Feature Flag**: `ALMOND_HOMEPAGE_ENABLED` (default: `true`)
 
+#### `GET /renew`
+- **Purpose**: Page to pay for keeping a stored blob longer (uses `/retain/{sha256}`)
+- **Auth**: ❌ Not required
+- **Availability**: only while uploads are paid and the homepage is enabled
+
 #### `OPTIONS /upload`
 - **Purpose**: CORS preflight request
 - **Auth**: ❌ Not required
@@ -206,6 +211,13 @@ Every variable can also be passed as a CLI flag (`ALMOND_UPLOAD_ACCESS` ↔
 #### Server Configuration
 - `ALMOND_BIND_ADDR`: Address to bind server (default: `"127.0.0.1:3000"`)
 - `ALMOND_PUBLIC_URL`: Public URL for service (default: `"http://127.0.0.1:3000"`)
+
+#### Admin Console (`docs/configuration/admin.md`)
+- `ALMOND_ADMIN_ENABLED`: Serve `/admin/` and its API (default: `true`); `false` is headless mode: no `/admin` routes, `config.json` ignored
+- `ALMOND_ADMIN_NPUBS`: Root administrators set by the deployment
+- `ALMOND_MANAGED_CONFIG`: Settings file written by the console (default: `<storage path>/config.json`, `none` disables it)
+- **Setup token**: One-time token logged while no root administrator exists; whoever presents it with a NIP-98 signature becomes root
+- **Live reload**: Saving settings rebuilds the server in-process; if the new configuration cannot start, the previous settings are restored
 
 #### Storage Configuration
 - `ALMOND_STORAGE_PATH`: Path where files are stored (default: `"./files"`)

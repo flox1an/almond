@@ -20,6 +20,7 @@ async fn start(root: &Path, origin: &str, keys: &Keys) -> Server {
     let address = origin.strip_prefix("http://").unwrap();
     let child = Command::new(env!("CARGO_BIN_EXE_almond"))
         .env_clear()
+        .current_dir(root)
         .env("ALMOND_STORAGE_MAX_FILES", "22")
         .arg("--config")
         .arg(root.join("almond.env"))
@@ -179,23 +180,53 @@ async fn managed_precedence_revision_writes_and_restart() {
     .await;
     assert_eq!(status, reqwest::StatusCode::UNPROCESSABLE_ENTITY);
     assert_eq!(std::fs::read(&managed).unwrap(), original);
-    let (status, saved) = request(&client, &origin, &keys, "PATCH", Some(json!({"base_revision":revision,"set":{"upstream_cache_ttl":"4d"},"reset":["storage_max_files"]}))).await;
+    let (status, saved) = request(
+        &client,
+        &origin,
+        &keys,
+        "PATCH",
+        Some(json!({"base_revision":revision,"set":{"upstream_cache_ttl":"4d"},"reset":["storage_max_files"]})),
+    )
+    .await;
     assert_eq!(status, reqwest::StatusCode::OK);
-    assert_eq!(saved["applied"], false);
-    assert_eq!(saved["restart_required"], true);
-    let (status, pending) = request(&client, &origin, &keys, "GET", None).await;
-    assert_eq!(status, reqwest::StatusCode::OK);
-    assert_eq!(pending["revision"], saved["revision"]);
-    assert_eq!(pending["settings"]["upstream_cache_ttl"]["running"], "2d");
-    assert_eq!(pending["settings"]["upstream_cache_ttl"]["saved"], "4d");
-    assert_eq!(
-        pending["settings"]["upstream_cache_ttl"]["restart_required"],
-        true
-    );
-    assert!(pending["settings"]["storage_max_files"]["managed"].is_null());
+    assert_eq!(saved["applied"], true);
+    assert_eq!(saved["restart_required"], false);
+    assert_eq!(saved["reloading"], true);
     let persisted: Value = serde_json::from_slice(&std::fs::read(&managed).unwrap()).unwrap();
     assert_eq!(persisted["settings"]["upstream_cache_ttl"], "4d");
     assert!(persisted["settings"].get("storage_max_files").is_none());
+    // Wait for the in-process reload to complete without restarting the child process.
+    let mut reloaded = Value::Null;
+    for _ in 0..60 {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        if let Ok(resp) = client
+            .get(format!("{origin}/admin/api/challenge"))
+            .send()
+            .await
+        {
+            if resp.status().is_success() {
+                let (st, body) = request(&client, &origin, &keys, "GET", None).await;
+                if st == reqwest::StatusCode::OK
+                    && body["settings"]["upstream_cache_ttl"]["running"] == "4d"
+                {
+                    reloaded = body;
+                    break;
+                }
+            }
+        }
+    }
+    assert_eq!(reloaded["revision"], saved["revision"]);
+    assert_eq!(reloaded["settings"]["upstream_cache_ttl"]["running"], "4d");
+    assert_eq!(
+        reloaded["settings"]["upstream_cache_ttl"]["running_source"],
+        "managed"
+    );
+    assert_eq!(
+        reloaded["settings"]["upstream_cache_ttl"]["restart_required"],
+        false
+    );
+    assert!(reloaded["settings"]["storage_max_files"]["managed"].is_null());
+    assert_eq!(reloaded["settings"]["storage_max_files"]["running"], "22");
     let before_stale = std::fs::read(&managed).unwrap();
     let (status, _) = request(
         &client,
@@ -208,19 +239,88 @@ async fn managed_precedence_revision_writes_and_restart() {
     assert_eq!(status, reqwest::StatusCode::PRECONDITION_FAILED);
     assert_eq!(std::fs::read(&managed).unwrap(), before_stale);
     drop(server);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+/// Poll until the running value of `name` is `expected`; panics after ~15s.
+async fn wait_for_running(
+    client: &reqwest::Client,
+    origin: &str,
+    keys: &Keys,
+    name: &str,
+    expected: &str,
+) -> Value {
+    for _ in 0..150 {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        let probe = client.get(format!("{origin}/admin/api/challenge")).send();
+        if !probe.await.is_ok_and(|r| r.status().is_success()) {
+            continue;
+        }
+        let (status, body) = request(client, origin, keys, "GET", None).await;
+        if status == reqwest::StatusCode::OK && body["settings"][name]["running"] == expected {
+            return body;
+        }
+    }
+    panic!("{name} never became {expected}");
+}
+
+#[tokio::test]
+async fn reload_survives_stalled_clients_and_unstartable_settings() {
+    use std::io::Write;
+
+    let root = std::env::temp_dir().join(format!("almond-reload-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&root).unwrap();
+    std::fs::write(root.join("almond.env"), "").unwrap();
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let origin = format!("http://{}", listener.local_addr().unwrap());
+    drop(listener);
+    let keys = Keys::generate();
     let server = start(&root, &origin, &keys).await;
-    let (status, restarted) = request(&client, &origin, &keys, "GET", None).await;
+    // Pooled connections would be cut by the reload under test.
+    let client = reqwest::Client::builder()
+        .pool_max_idle_per_host(0)
+        .build()
+        .unwrap();
+
+    // A client that never finishes sending its signed request body.
+    let url = format!("{origin}/admin/api/settings");
+    let event = EventBuilder::new(Kind::Custom(27235), "")
+        .tags([
+            Tag::custom("u", [url.as_str()]),
+            Tag::custom("method", ["PATCH"]),
+        ])
+        .finalize(&keys)
+        .unwrap();
+    let mut stalled =
+        std::net::TcpStream::connect(origin.strip_prefix("http://").unwrap()).unwrap();
+    write!(
+        stalled,
+        "PATCH /admin/api/settings HTTP/1.1\r\nHost: almond\r\nContent-Length: 100\r\nAuthorization: Nostr {}\r\n\r\n{{",
+        STANDARD.encode(serde_json::to_vec(&event).unwrap())
+    )
+    .unwrap();
+    tokio::time::sleep(Duration::from_millis(200)).await;
+
+    let (_, current) = request(&client, &origin, &keys, "GET", None).await;
+    let change = json!({"base_revision": current["revision"], "set": {"upload_max_age": "9d"}});
+    let (status, saved) = request(&client, &origin, &keys, "PATCH", Some(change)).await;
     assert_eq!(status, reqwest::StatusCode::OK);
-    assert_eq!(restarted["settings"]["upstream_cache_ttl"]["running"], "4d");
-    assert_eq!(
-        restarted["settings"]["upstream_cache_ttl"]["running_source"],
-        "managed"
-    );
-    assert_eq!(
-        restarted["settings"]["upstream_cache_ttl"]["restart_required"],
-        false
-    );
-    assert_eq!(restarted["settings"]["storage_max_files"]["running"], "22");
+    assert_eq!(saved["reloading"], true);
+    let current = wait_for_running(&client, &origin, &keys, "upload_max_age", "9d").await;
+    drop(stalled);
+
+    // Valid on paper, but there is no certificate to start HTTPS with.
+    let change = json!({"base_revision": current["revision"], "set": {
+        "tls_enabled": "true", "upload_max_age": "10d"
+    }});
+    let (status, saved) = request(&client, &origin, &keys, "PATCH", Some(change)).await;
+    assert_eq!(status, reqwest::StatusCode::OK);
+    assert_eq!(saved["reloading"], true);
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let restored = wait_for_running(&client, &origin, &keys, "upload_max_age", "9d").await;
+    assert_eq!(restored["revision"], current["revision"]);
+    assert_eq!(restored["settings"]["tls_enabled"]["saved"], "false");
+
     drop(server);
     std::fs::remove_dir_all(root).unwrap();
 }

@@ -343,7 +343,7 @@ pub async fn mirror_blob(
                 );
                 let state_clone = state.clone();
                 let concurrency = state.hls_mirror_concurrency;
-                tokio::spawn(async move {
+                state.spawn_detached(async move {
                     hls::mirror_hls_references(
                         state_clone,
                         origin_base_url,

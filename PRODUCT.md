@@ -28,4 +28,4 @@ The existing Almond interface and assets are evidence for its identity.
 
 ## Evidence on Hand
 
-`docs/admin-concept.md` describes the agreed admin workflows, security constraints, acceptance criteria, and remaining implementation decisions. `src/config-editor.html` is the existing configuration editor.
+`docs/admin-concept.md` describes the agreed admin workflows, security constraints, acceptance criteria, and remaining implementation decisions. `src/admin/` is the admin console, `src/index.html` the public homepage.

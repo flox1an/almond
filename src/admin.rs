@@ -1,4 +1,4 @@
-//! Administrative authentication and managed configuration.
+//! Administrative authentication, first-run Nostr onboarding, and managed configuration.
 use crate::{models::AppState, Config};
 use axum::{
     body::{to_bytes, Body},
@@ -16,15 +16,19 @@ use sha2::{Digest, Sha256};
 use std::{
     collections::{BTreeMap, HashMap},
     path::{Path, PathBuf},
-    sync::OnceLock,
-    time::{SystemTime, UNIX_EPOCH},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc, OnceLock,
+    },
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
-use tokio::sync::{Mutex, RwLock};
+use tokio::sync::{Mutex, Notify, RwLock};
 
 type Env = BTreeMap<String, String>;
 static PROCESS_ENV: OnceLock<Env> = OnceLock::new();
 static DOTENV_ENV: OnceLock<Env> = OnceLock::new();
 static EXTERNAL_ENV: OnceLock<Env> = OnceLock::new();
+
 fn env_snapshot() -> Env {
     std::env::vars().filter(|(_, v)| !v.is_empty()).collect()
 }
@@ -45,6 +49,7 @@ pub(crate) fn capture_dotenv() {
 pub(crate) fn capture_external() {
     let _ = EXTERNAL_ENV.set(env_snapshot());
 }
+
 fn cli_values() -> Env {
     let mut out = Env::new();
     let mut args = std::env::args().skip(1).peekable();
@@ -86,9 +91,11 @@ fn cli_values() -> Env {
     }
     out
 }
+
 fn field_name(name: &str) -> String {
     format!("ALMOND_{}", name.to_ascii_uppercase())
 }
+
 fn source(name: &str) -> &'static str {
     let key = field_name(name);
     if cli_values().contains_key(name) {
@@ -103,37 +110,33 @@ fn source(name: &str) -> &'static str {
         "default"
     }
 }
+
+/// Settings that remain owned by the deployment / process bootstrap and cannot
+/// be modified from the browser UI.
 fn infrastructure(name: &str) -> bool {
     matches!(
         name,
         "config"
             | "managed_config"
+            | "admin_enabled"
             | "admin_npubs"
             | "bind_addr"
-            | "public_url"
-            | "tls_enabled"
+            | "storage_path"
             | "tls_cert"
             | "tls_key"
-            | "tls_self_signed"
-            | "storage_path"
-            | "s3_endpoint"
-            | "s3_bucket"
-            | "s3_access_key_id"
-            | "s3_secret_access_key"
-            | "s3_region"
-            | "s3_force_path_style"
             | "cashu_wallet_path"
-            | "metrics_token"
             | "serve_files_path"
             | "serve_files_manifest_dir"
     )
 }
+
 fn secret(name: &str) -> bool {
     matches!(
         name,
         "s3_access_key_id" | "s3_secret_access_key" | "metrics_token"
     )
 }
+
 fn schema() -> Vec<(String, Option<String>)> {
     Config::command()
         .get_arguments()
@@ -149,6 +152,7 @@ fn schema() -> Vec<(String, Option<String>)> {
         })
         .collect()
 }
+
 fn scalar(value: &Value) -> Result<String, String> {
     match value {
         Value::String(s) => Ok(s.clone()),
@@ -162,6 +166,7 @@ fn scalar(value: &Value) -> Result<String, String> {
         _ => Err("Expected a string, boolean, number or list".into()),
     }
 }
+
 fn resolved_values(managed: &BTreeMap<String, Value>) -> BTreeMap<String, Value> {
     let cli = cli_values();
     let external = EXTERNAL_ENV.get();
@@ -180,6 +185,34 @@ fn resolved_values(managed: &BTreeMap<String, Value>) -> BTreeMap<String, Value>
         })
         .collect()
 }
+
+fn parse_config_from_resolved(resolved: &BTreeMap<String, Value>) -> Result<Config, String> {
+    let mut args = vec!["almond".to_owned()];
+    for (name, value) in resolved {
+        if value.is_null() {
+            continue;
+        }
+        let value = scalar(value)?;
+        if value.is_empty() {
+            continue;
+        }
+        args.push(format!("--{}={value}", name.replace('_', "-")));
+    }
+    let matches = Config::command().try_get_matches_from(args).map_err(|e| {
+        // Drop clap's terminal framing ("error: …", usage and --help hints).
+        let message = e.to_string();
+        let message = message.split("\n\n").next().unwrap_or_default();
+        message
+            .strip_prefix("error: ")
+            .unwrap_or(message)
+            .to_owned()
+    })?;
+    Config::from_arg_matches(&matches)
+        .map_err(|e| e.to_string())?
+        .validate()
+        .map_err(|e| e.to_string())
+}
+
 fn validate_settings(settings: &BTreeMap<String, Value>) -> Result<(), String> {
     let fields = schema();
     for (name, value) in settings {
@@ -189,38 +222,99 @@ fn validate_settings(settings: &BTreeMap<String, Value>) -> Result<(), String> {
         scalar(value)?;
     }
     let resolved = resolved_values(settings);
-    let mut args = vec!["almond".to_owned()];
-    for (name, value) in resolved {
-        if value.is_null() {
-            continue;
-        }
-        let value = scalar(&value)?;
-        if value.is_empty() {
-            continue;
-        }
-        args.push(format!("--{}={value}", name.replace('_', "-")));
-    }
-    let matches = Config::command()
-        .try_get_matches_from(args)
-        .map_err(|e| e.to_string())?;
-    Config::from_arg_matches(&matches)
-        .map_err(|e| e.to_string())?
-        .validate()
-        .map_err(|e| e.to_string())?;
-    Ok(())
+    parse_config_from_resolved(&resolved).map(|_| ())
 }
-pub(crate) fn install_managed() -> Result<(), crate::ConfigError> {
-    let mut args = std::env::args().skip(1);
-    let mut path = std::env::var("ALMOND_MANAGED_CONFIG").ok();
-    while let Some(arg) = args.next() {
-        if arg == "--managed-config" {
-            path = args.next();
-        } else if let Some(v) = arg.strip_prefix("--managed-config=") {
-            path = Some(v.to_owned());
-        }
+
+/// Admin signatures must name the public URL exactly as browsers spell the
+/// origin; anything else would lock every administrator out of the console.
+fn check_public_url(value: &Value) -> Result<(), String> {
+    let value = scalar(value)?;
+    let value = value.trim_end_matches('/');
+    if value.is_empty() {
+        return Ok(());
     }
-    let (doc, _) = read_managed(path.as_deref().map(Path::new))
-        .map_err(|message| crate::ConfigError { message })?;
+    let origin = reqwest::Url::parse(value)
+        .ok()
+        .filter(|url| matches!(url.scheme(), "http" | "https"))
+        .map(|url| url.origin().ascii_serialization());
+    if origin.as_deref() == Some(value) {
+        return Ok(());
+    }
+    Err(match origin {
+        Some(origin) => format!("Public URL must be an address without a path, such as {origin}"),
+        None => "Public URL must start with https:// or http://".to_owned(),
+    })
+}
+
+/// The spellings clap's boolish parser reads as false.
+fn is_false_boolish(value: &str) -> bool {
+    matches!(
+        value.trim().to_ascii_lowercase().as_str(),
+        "false" | "f" | "no" | "n" | "off" | "0"
+    )
+}
+
+fn is_none_path(path: &Path) -> bool {
+    let s = path.to_string_lossy();
+    s.trim().is_empty() || s.trim().eq_ignore_ascii_case("none")
+}
+
+/// Resolve the effective managed config path for a loaded `Config`.
+///
+/// - Disabled when `admin_enabled` is false.
+/// - Explicit `--managed-config=none` disables it even when admin is enabled.
+/// - In standalone mode (when `load_env_file` ran), defaults to
+///   `<storage_path>/config.json`.
+/// - In embedded library mode, stays disabled unless the host sets `managed_config`.
+pub fn effective_managed_path(cfg: &Config) -> Option<PathBuf> {
+    if !cfg.admin_enabled {
+        return None;
+    }
+    if let Some(path) = &cfg.managed_config {
+        if is_none_path(path) {
+            return None;
+        }
+        return Some(path.clone());
+    }
+    if PROCESS_ENV.get().is_some() {
+        return Some(cfg.storage_path.join("config.json"));
+    }
+    None
+}
+
+fn resolve_bootstrap_managed_path() -> Option<PathBuf> {
+    let cli = cli_values();
+    let admin_enabled = cli
+        .get("admin_enabled")
+        .cloned()
+        .or_else(|| std::env::var("ALMOND_ADMIN_ENABLED").ok());
+    if admin_enabled.as_deref().is_some_and(is_false_boolish) {
+        return None;
+    }
+    if let Some(explicit) = cli
+        .get("managed_config")
+        .cloned()
+        .or_else(|| std::env::var("ALMOND_MANAGED_CONFIG").ok())
+    {
+        let path = PathBuf::from(explicit);
+        if is_none_path(&path) {
+            return None;
+        }
+        return Some(path);
+    }
+    let storage_path = cli
+        .get("storage_path")
+        .cloned()
+        .or_else(|| std::env::var("ALMOND_STORAGE_PATH").ok())
+        .unwrap_or_else(|| "./files".to_owned());
+    Some(PathBuf::from(storage_path).join("config.json"))
+}
+
+pub(crate) fn install_managed() -> Result<(), crate::ConfigError> {
+    let Some(path) = resolve_bootstrap_managed_path() else {
+        return Ok(());
+    };
+    let (doc, _) = read_managed(Some(&path)).map_err(|message| crate::ConfigError { message })?;
     validate_settings(&doc.settings).map_err(|message| crate::ConfigError { message })?;
     for (name, value) in doc.settings {
         if source(&name) == "default" {
@@ -233,6 +327,17 @@ pub(crate) fn install_managed() -> Result<(), crate::ConfigError> {
     Ok(())
 }
 
+/// Rebuild a validated [`Config`] from CLI > env > dotenv > managed `config.json` > defaults
+/// without mutating process environment variables. Used for in-process reloads.
+pub fn reload_config(current: &Config) -> Result<Config, crate::ConfigError> {
+    let path = effective_managed_path(current);
+    let (doc, _) =
+        read_managed(path.as_deref()).map_err(|message| crate::ConfigError { message })?;
+    validate_settings(&doc.settings).map_err(|message| crate::ConfigError { message })?;
+    let resolved = resolved_values(&doc.settings);
+    parse_config_from_resolved(&resolved).map_err(|message| crate::ConfigError { message })
+}
+
 #[derive(Default, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Managed {
@@ -240,23 +345,41 @@ struct Managed {
     #[serde(default)]
     settings: BTreeMap<String, Value>,
     #[serde(default)]
+    root_admins: Vec<String>,
+    #[serde(default)]
     collaborators: Vec<String>,
 }
 
 pub struct AdminState {
     roots: Vec<PublicKey>,
+    claimed_roots: RwLock<Vec<PublicKey>>,
     collaborators: RwLock<Vec<PublicKey>>,
+    setup_token: RwLock<Option<String>>,
     challenge: String,
     replay: Mutex<HashMap<String, u64>>,
     path: Option<PathBuf>,
     writes: Mutex<()>,
     running: BTreeMap<String, Value>,
     running_managed: BTreeMap<String, Value>,
+    reload: Arc<Notify>,
+    auto_reload: AtomicBool,
 }
+
 impl AdminState {
     pub fn new(cfg: &Config) -> Result<Self, Box<dyn std::error::Error + Send + Sync>> {
-        let managed = read_managed(cfg.managed_config.as_deref())?.0;
+        let path = effective_managed_path(cfg);
+        let managed = read_managed(path.as_deref())?.0;
+        let claimed_roots = parse_keys(&managed.root_admins)?;
         let collaborators = parse_keys(&managed.collaborators)?;
+        let setup_token = if cfg.admin_enabled
+            && path.is_some()
+            && cfg.admin_npubs.is_empty()
+            && claimed_roots.is_empty()
+        {
+            Some(uuid::Uuid::new_v4().simple().to_string())
+        } else {
+            None
+        };
         let running = if PROCESS_ENV.get().is_some() {
             resolved_values(&managed.settings)
         } else {
@@ -269,21 +392,71 @@ impl AdminState {
         };
         Ok(Self {
             roots: cfg.admin_npubs.clone(),
+            claimed_roots: RwLock::new(claimed_roots),
             collaborators: RwLock::new(collaborators),
+            setup_token: RwLock::new(setup_token),
             challenge: uuid::Uuid::new_v4().to_string(),
             replay: Mutex::new(HashMap::new()),
-            path: cfg.managed_config.clone(),
+            path,
             writes: Mutex::new(()),
             running,
             running_managed: managed.settings,
+            reload: Arc::new(Notify::new()),
+            auto_reload: AtomicBool::new(false),
         })
     }
+
+    /// Enable automatic in-process reload when managed settings are updated.
+    pub fn enable_auto_reload(&self) {
+        self.auto_reload.store(true, Ordering::Relaxed);
+    }
+
+    /// Notifier triggered after managed settings are saved when auto-reload is enabled.
+    #[must_use]
+    pub fn reload_notifier(&self) -> Arc<Notify> {
+        Arc::clone(&self.reload)
+    }
+
+    /// Returns the one-time first-run setup token if setup has not been claimed yet.
+    pub async fn setup_token(&self) -> Option<String> {
+        self.setup_token.read().await.clone()
+    }
+
+    /// Whether first-run administrator claim is currently required.
+    pub async fn is_setup_required(&self) -> bool {
+        self.setup_token.read().await.is_some()
+    }
+
+    /// Put the settings this instance runs with back into the managed file,
+    /// undoing a saved change that a reload could not start with.
+    /// Administrators and collaborators in the file are kept.
+    ///
+    /// # Errors
+    ///
+    /// When the managed file cannot be read or written.
+    pub async fn restore_running_settings(&self) -> Result<(), String> {
+        let Some(path) = self.path.as_deref() else {
+            return Ok(());
+        };
+        let _guard = self.writes.lock().await;
+        let (mut doc, _) = read_managed(Some(path))?;
+        doc.settings.clone_from(&self.running_managed);
+        save(path, &doc).map(|_| ())
+    }
+
+    /// Effective managed config path, if enabled.
+    #[must_use]
+    pub fn managed_path(&self) -> Option<&Path> {
+        self.path.as_deref()
+    }
 }
+
 fn parse_keys(keys: &[String]) -> Result<Vec<PublicKey>, String> {
     keys.iter()
         .map(|k| PublicKey::parse(k).map_err(|e| e.to_string()))
         .collect()
 }
+
 fn read_managed(path: Option<&Path>) -> Result<(Managed, String), String> {
     let bytes = match path {
         None => None,
@@ -313,6 +486,7 @@ fn read_managed(path: Option<&Path>) -> Result<(Managed, String), String> {
     };
     Ok((doc, hex::encode(Sha256::digest(bytes.unwrap_or_default()))))
 }
+
 fn save(path: &Path, doc: &Managed) -> Result<String, String> {
     use std::io::Write;
     let bytes = serde_json::to_vec_pretty(doc).map_err(|e| e.to_string())?;
@@ -320,6 +494,8 @@ fn save(path: &Path, doc: &Managed) -> Result<String, String> {
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
         .unwrap_or(Path::new("."));
+    std::fs::create_dir_all(parent)
+        .map_err(|e| format!("Cannot create directory {}: {e}", parent.display()))?;
     let temp = parent.join(format!(".almond-{}.tmp", uuid::Uuid::new_v4()));
     let mut options = std::fs::OpenOptions::new();
     options.write(true).create_new(true);
@@ -342,6 +518,7 @@ fn save(path: &Path, doc: &Managed) -> Result<String, String> {
     }
     Ok(hex::encode(Sha256::digest(&bytes)))
 }
+
 fn error(status: StatusCode, message: impl ToString) -> Response {
     (
         status,
@@ -350,6 +527,7 @@ fn error(status: StatusCode, message: impl ToString) -> Response {
     )
         .into_response()
 }
+
 fn tag<'a>(event: &'a nostr_sdk::prelude::Event, name: &str) -> Option<&'a str> {
     let mut tags = event.tags.iter().filter(|t| t.kind() == name);
     let value = tags.next()?.content()?;
@@ -359,15 +537,32 @@ fn tag<'a>(event: &'a nostr_sdk::prelude::Event, name: &str) -> Option<&'a str> 
         Some(value)
     }
 }
-pub async fn admin_auth(State(state): State<AppState>, req: Request<Body>, next: Next) -> Response {
-    let (mut parts, body) = req.into_parts();
+
+fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    a.iter()
+        .zip(b.iter())
+        .fold(0u8, |acc, (x, y)| acc | (x ^ y))
+        == 0
+}
+
+async fn verify_nip98(
+    state: &AppState,
+    parts: &axum::http::request::Parts,
+    body: Body,
+) -> Result<(PublicKey, bytes::Bytes), Response> {
     let Some(event) = parts
         .headers
         .get(header::AUTHORIZATION)
         .and_then(|v| v.to_str().ok())
         .and_then(|v| crate::services::auth::parse_auth_header(v).ok())
     else {
-        return error(StatusCode::UNAUTHORIZED, "NIP-98 authorization required");
+        return Err(error(
+            StatusCode::UNAUTHORIZED,
+            "NIP-98 authorization required",
+        ));
     };
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -385,48 +580,52 @@ pub async fn admin_auth(State(state): State<AppState>, req: Request<Body>, next:
         || tag(&event, "u") != Some(url.as_str())
         || tag(&event, "method") != Some(parts.method.as_str())
     {
-        return error(StatusCode::UNAUTHORIZED, "Invalid NIP-98 event");
-    }
-    if state.admin.roots.is_empty()
-        || (!state.admin.roots.contains(&event.pubkey)
-            && !state
-                .admin
-                .collaborators
-                .read()
-                .await
-                .contains(&event.pubkey))
-    {
-        return error(StatusCode::FORBIDDEN, "Administrator key not authorized");
+        return Err(error(StatusCode::UNAUTHORIZED, "Invalid NIP-98 event"));
     }
     let bytes = match to_bytes(body, 1024 * 1024).await {
         Ok(b) => b,
         Err(_) => {
-            return error(
+            return Err(error(
                 StatusCode::PAYLOAD_TOO_LARGE,
                 "Admin request body too large",
-            )
+            ))
         }
     };
     if !bytes.is_empty()
         && tag(&event, "payload") != Some(hex::encode(Sha256::digest(&bytes)).as_str())
     {
-        return error(StatusCode::UNAUTHORIZED, "Payload hash mismatch");
+        return Err(error(StatusCode::UNAUTHORIZED, "Payload hash mismatch"));
     }
     if parts.method != Method::GET && parts.method != Method::HEAD {
         if tag(&event, "challenge") != Some(state.admin.challenge.as_str()) {
-            return error(StatusCode::UNAUTHORIZED, "Invalid restart challenge");
+            return Err(error(StatusCode::UNAUTHORIZED, "Invalid restart challenge"));
         }
         let mut replay = state.admin.replay.lock().await;
         replay.retain(|_, expiry| *expiry >= now);
         if replay.len() >= 100_000 {
-            return error(StatusCode::SERVICE_UNAVAILABLE, "Replay cache full");
+            return Err(error(StatusCode::SERVICE_UNAVAILABLE, "Replay cache full"));
         }
         if replay.contains_key(&event.id.to_string()) {
-            return error(StatusCode::UNAUTHORIZED, "Replayed event");
+            return Err(error(StatusCode::UNAUTHORIZED, "Replayed event"));
         }
         replay.insert(event.id.to_string(), created.saturating_add(60));
     }
-    parts.extensions.insert(event.pubkey);
+    Ok((event.pubkey, bytes))
+}
+
+pub async fn admin_auth(State(state): State<AppState>, req: Request<Body>, next: Next) -> Response {
+    let (mut parts, body) = req.into_parts();
+    let (pubkey, bytes) = match verify_nip98(&state, &parts, body).await {
+        Ok(v) => v,
+        Err(resp) => return resp,
+    };
+    let is_deployment_root = state.admin.roots.contains(&pubkey);
+    let is_claimed_root = state.admin.claimed_roots.read().await.contains(&pubkey);
+    let is_collaborator = state.admin.collaborators.read().await.contains(&pubkey);
+    if !is_deployment_root && !is_claimed_root && !is_collaborator {
+        return error(StatusCode::FORBIDDEN, "Administrator key not authorized");
+    }
+    parts.extensions.insert(pubkey);
     let mut response = next
         .run(Request::from_parts(parts, Body::from(bytes)))
         .await;
@@ -436,14 +635,80 @@ pub async fn admin_auth(State(state): State<AppState>, req: Request<Body>, next:
     );
     response
 }
+
 pub async fn challenge(State(state): State<AppState>) -> impl IntoResponse {
     (
         [(header::CACHE_CONTROL, "no-store")],
-        Json(json!({"challenge":state.admin.challenge})),
+        Json(json!({"challenge": state.admin.challenge})),
     )
 }
-pub async fn me(Extension(pubkey): Extension<PublicKey>) -> Json<Value> {
-    Json(json!({"pubkey":pubkey.to_string()}))
+
+pub async fn setup_status(State(state): State<AppState>) -> impl IntoResponse {
+    (
+        [(header::CACHE_CONTROL, "no-store")],
+        Json(json!({
+            "setup_required": state.admin.is_setup_required().await,
+            // Signatures are bound to this origin; the UI warns when it was
+            // opened under a different one.
+            "public_url": state.public_url,
+        })),
+    )
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ClaimRequest {
+    token: String,
+}
+
+pub async fn claim_setup(State(state): State<AppState>, req: Request<Body>) -> Response {
+    let (parts, body) = req.into_parts();
+    let (pubkey, bytes) = match verify_nip98(&state, &parts, body).await {
+        Ok(v) => v,
+        Err(resp) => return resp,
+    };
+    let input: ClaimRequest = match serde_json::from_slice(&bytes) {
+        Ok(v) => v,
+        Err(e) => return error(StatusCode::BAD_REQUEST, format!("Invalid claim body: {e}")),
+    };
+    let Some(path) = state.admin.path.as_deref() else {
+        return error(StatusCode::CONFLICT, "Managed configuration is disabled");
+    };
+    let _guard = state.admin.writes.lock().await;
+    let mut token_guard = state.admin.setup_token.write().await;
+    let Some(expected) = token_guard.as_deref() else {
+        return error(StatusCode::CONFLICT, "Administrator is already configured");
+    };
+    if !constant_time_eq(input.token.trim().as_bytes(), expected.as_bytes()) {
+        return error(StatusCode::UNAUTHORIZED, "Invalid setup token");
+    }
+    let (mut doc, _) = match read_managed(Some(path)) {
+        Ok(v) => v,
+        Err(e) => return error(StatusCode::INTERNAL_SERVER_ERROR, e),
+    };
+    doc.root_admins = vec![pubkey.to_hex()];
+    if let Err(e) = save(path, &doc) {
+        return error(StatusCode::INTERNAL_SERVER_ERROR, e);
+    }
+    *state.admin.claimed_roots.write().await = vec![pubkey];
+    *token_guard = None;
+    (
+        [(header::CACHE_CONTROL, "no-store")],
+        Json(json!({"pubkey": pubkey.to_string(), "claimed": true})),
+    )
+        .into_response()
+}
+
+pub async fn me(
+    State(state): State<AppState>,
+    Extension(pubkey): Extension<PublicKey>,
+) -> Json<Value> {
+    let is_root = state.admin.roots.contains(&pubkey)
+        || state.admin.claimed_roots.read().await.contains(&pubkey);
+    Json(json!({
+        "pubkey": pubkey.to_string(),
+        "role": if is_root { "root" } else { "collaborator" },
+    }))
 }
 
 #[derive(Deserialize)]
@@ -452,9 +717,28 @@ pub struct CollaboratorChange {
     base_revision: String,
     collaborators: Vec<String>,
 }
+
 pub async fn collaborators(State(state): State<AppState>) -> Response {
-    match read_managed(state.admin.path.as_deref()) { Ok((doc, revision)) => Json(json!({"revision":revision,"collaborators":doc.collaborators,"writable":state.admin.path.is_some()})).into_response(), Err(e) => error(StatusCode::INTERNAL_SERVER_ERROR,e) }
+    let claimed = state.admin.claimed_roots.read().await;
+    let mut roots: Vec<String> = state.admin.roots.iter().map(ToString::to_string).collect();
+    for key in claimed.iter() {
+        let hex = key.to_string();
+        if !roots.contains(&hex) {
+            roots.push(hex);
+        }
+    }
+    match read_managed(state.admin.path.as_deref()) {
+        Ok((doc, revision)) => Json(json!({
+            "revision": revision,
+            "roots": roots,
+            "collaborators": doc.collaborators,
+            "writable": state.admin.path.is_some(),
+        }))
+        .into_response(),
+        Err(e) => error(StatusCode::INTERNAL_SERVER_ERROR, e),
+    }
 }
+
 pub async fn update_collaborators(
     State(state): State<AppState>,
     Json(change): Json<CollaboratorChange>,
@@ -481,7 +765,7 @@ pub async fn update_collaborators(
     match save(path, &doc) {
         Ok(revision) => {
             *state.admin.collaborators.write().await = keys;
-            Json(json!({"revision":revision,"applied":true})).into_response()
+            Json(json!({"revision": revision, "applied": true})).into_response()
         }
         Err(e) => error(StatusCode::INTERNAL_SERVER_ERROR, e),
     }
@@ -496,6 +780,7 @@ pub struct SettingsChange {
     #[serde(default)]
     reset: Vec<String>,
 }
+
 pub async fn settings(State(state): State<AppState>) -> Response {
     let (doc, revision) = match read_managed(state.admin.path.as_deref()) {
         Ok(v) => v,
@@ -508,7 +793,7 @@ pub async fn settings(State(state): State<AppState>) -> Response {
         resolved_values(&doc.settings)
     };
     let mut fields = serde_json::Map::new();
-    for (name, _) in schema() {
+    for (name, default) in schema() {
         let src = if embedded { "embedded" } else { source(&name) };
         let running = state
             .admin
@@ -531,15 +816,43 @@ pub async fn settings(State(state): State<AppState>) -> Response {
         };
         let redact = |v: Value| {
             if secret(&name) {
-                json!({"configured":!v.is_null()})
+                json!({"configured": !v.is_null()})
             } else {
                 v
             }
         };
-        fields.insert(name.clone(), json!({"running":redact(running.clone()),"running_source":running_source,"saved":redact(next.clone()),"saved_source":saved_source,"managed":managed.map(redact),"editable":state.admin.path.is_some() && !infrastructure(&name) && src == "default","reason":if infrastructure(&name) { Some("deployment-owned") } else if src != "default" { Some("set by deployment") } else if state.admin.path.is_none() { Some("managed configuration disabled") } else { None },"restart_required":running != next}));
+        fields.insert(
+            name.clone(),
+            json!({
+                "running": redact(running.clone()),
+                "running_source": running_source,
+                "saved": redact(next.clone()),
+                "saved_source": saved_source,
+                "managed": managed.map(redact),
+                "default": default,
+                "editable": state.admin.path.is_some() && !infrastructure(&name) && src == "default",
+                "reason": if infrastructure(&name) {
+                    Some("deployment-owned")
+                } else if src != "default" {
+                    Some("set by deployment")
+                } else if state.admin.path.is_none() {
+                    Some("managed configuration disabled")
+                } else {
+                    None
+                },
+                "restart_required": running != next,
+            }),
+        );
     }
-    Json(json!({"revision":revision,"writable":state.admin.path.is_some() && !embedded,"settings":fields})).into_response()
+    Json(json!({
+        "revision": revision,
+        "writable": state.admin.path.is_some() && !embedded,
+        "auto_reload": state.admin.auto_reload.load(Ordering::Relaxed),
+        "settings": fields,
+    }))
+    .into_response()
 }
+
 pub async fn update_settings(
     State(state): State<AppState>,
     Json(change): Json<SettingsChange>,
@@ -572,6 +885,11 @@ pub async fn update_settings(
                 format!("Setting {name} is deployment-owned or unknown"),
             );
         }
+        if name == "public_url" {
+            if let Err(e) = check_public_url(&value) {
+                return error(StatusCode::UNPROCESSABLE_ENTITY, e);
+            }
+        }
         doc.settings.insert(name, value);
     }
     for name in change.reset {
@@ -586,9 +904,27 @@ pub async fn update_settings(
     if let Err(e) = validate_settings(&doc.settings) {
         return error(StatusCode::UNPROCESSABLE_ENTITY, e);
     }
+    let next_resolved = resolved_values(&doc.settings);
+    let effective_changed = next_resolved != state.admin.running;
     match save(path, &doc) {
-        Ok(revision) => Json(json!({"revision":revision,"applied":false,"restart_required":true}))
-            .into_response(),
+        Ok(revision) => {
+            let auto_reload = state.admin.auto_reload.load(Ordering::Relaxed);
+            let reloading = auto_reload && effective_changed;
+            if reloading {
+                let notify = Arc::clone(&state.admin.reload);
+                tokio::spawn(async move {
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                    notify.notify_one();
+                });
+            }
+            Json(json!({
+                "revision": revision,
+                "applied": !effective_changed || reloading,
+                "restart_required": effective_changed && !reloading,
+                "reloading": reloading,
+            }))
+            .into_response()
+        }
         Err(e) => error(StatusCode::INTERNAL_SERVER_ERROR, e),
     }
 }
@@ -596,6 +932,38 @@ pub async fn update_settings(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn console_describes_every_manageable_setting() {
+        let source = include_str!("admin/source.js");
+        for (name, _) in schema() {
+            assert!(
+                infrastructure(&name) || source.contains(&format!("  {name}: {{")),
+                "src/admin/source.js has no SETTINGS entry for {name}"
+            );
+        }
+    }
+
+    #[test]
+    fn public_url_must_be_a_browser_origin() {
+        for good in [
+            "",
+            "https://a.example",
+            "https://a.example/",
+            "http://127.0.0.1:3000",
+        ] {
+            assert!(check_public_url(&json!(good)).is_ok(), "{good}");
+        }
+        for bad in [
+            "a.example",
+            "ftp://a.example",
+            "https://a.example/almond",
+            "https://A.example",
+            "https://a.example:443",
+        ] {
+            assert!(check_public_url(&json!(bad)).is_err(), "{bad}");
+        }
+    }
+
     #[test]
     fn managed_file_revisions_and_corruption() {
         let dir = std::env::temp_dir().join(format!("almond-admin-test-{}", uuid::Uuid::new_v4()));

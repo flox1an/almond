@@ -20,21 +20,11 @@ static CORS_EXPOSE: HeaderValue = HeaderValue::from_static(
 /// that BUD-01 requires to answer with `Access-Control-Allow-Origin: *`.
 ///
 /// The distinction is deliberate: blob bytes and the standard Blossom API are
-/// meant to be reachable from any origin, while `/config`, metrics, and the
+/// meant to be reachable from any origin, while the admin API, metrics, and the
 /// web-of-trust / upstream diagnostics describe this specific operator's
 /// instance and stay behind the `cors_allowed_origins` allowlist.
 fn is_internal_path(path: &str) -> bool {
-    path.starts_with("/admin/")
-        || matches!(
-            path,
-            "/config"
-                | "/metrics"
-                | "/_metrics"
-                | "/_wot"
-                | "/_upstream"
-                | "/filter-test.html"
-                | "/inventory-test.html"
-        )
+    path.starts_with("/admin/") || matches!(path, "/metrics" | "/_metrics" | "/_wot" | "/_upstream")
 }
 
 fn allowed_origin<'a>(

@@ -1,15 +1,22 @@
 //! The standalone almond server: every process-wide concern (allocator,
 //! config file and env, tracing, crypto provider, TLS files, signals,
-//! listener) lives here; the library only builds state and routers.
+//! listener, and in-process reload loop) lives here; the library only builds
+//! state and routers.
 
 #![allow(clippy::let_underscore_must_use)]
 
-use almond::{config, error::AppError, tls, Config};
+use std::{sync::Arc, time::Duration};
+
+use almond::{admin::AdminState, config, models::AppState, tls, Config};
+use axum_server::tls_rustls::RustlsConfig;
 use tokio::signal;
 use tracing::{error, info, warn};
 
 #[global_allocator]
 static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
+/// How long open transfers may continue once a reload has been requested.
+const RELOAD_GRACE_PERIOD: Duration = Duration::from_secs(5);
 
 fn main() {
     // Config file and deprecated names go into the process environment, so
@@ -47,37 +54,9 @@ fn main() {
         .block_on(run(cfg));
 }
 
-async fn run(cfg: Config) {
+async fn run(mut cfg: Config) {
     // Install default crypto provider for rustls (required for HTTPS)
     let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
-
-    let addr = cfg.bind_addr;
-
-    // Handle HTTPS/TLS setup if enabled
-    if cfg.tls_enabled {
-        info!("🔐 HTTPS enabled");
-        if let Err(e) =
-            tls::ensure_tls_certificates(&cfg.tls_cert, &cfg.tls_key, cfg.tls_self_signed)
-        {
-            error!("❌ Failed to setup TLS certificates: {}", e);
-            std::process::exit(1);
-        }
-    } else {
-        info!("⚠️  HTTPS disabled - running in HTTP mode");
-    }
-
-    let state = match almond::build_state(&cfg).await {
-        Ok(state) => state,
-        // Cashu wallet init failure (already logged) historically exited 1;
-        // every other startup failure was a panic.
-        Err(error) if error.is::<AppError>() => std::process::exit(1),
-        Err(error) => panic!("{error}"),
-    };
-
-    // Named binding: dropping the set would abort every background job.
-    let _tasks = almond::spawn_background_tasks(&state);
-
-    let app = almond::create_app(state.clone()).merge(almond::standalone_extras(state));
 
     // Spawn a task to handle shutdown signals - exit immediately when received
     tokio::spawn(async move {
@@ -110,35 +89,111 @@ async fn run(cfg: Config) {
         }
     });
 
-    // Start server with HTTPS or HTTP
-    if cfg.tls_enabled {
-        info!("🎧 blossom server listening on https://{}", addr);
+    // Administrative state of the last configuration that started, kept only to
+    // undo a managed change the server cannot start with.
+    let mut last_good: Option<(Config, Arc<AdminState>)> = None;
 
-        match tls::load_tls_config(&cfg.tls_cert, &cfg.tls_key).await {
-            Ok(config) => {
-                if let Err(e) = axum_server::bind_rustls(addr, config)
-                    .serve(app.into_make_service())
-                    .await
-                {
-                    error!("❌ HTTPS server error: {}", e);
+    loop {
+        let (state, tls_config) = match start(&cfg).await {
+            Ok(started) => started,
+            Err(error) => {
+                error!("❌ Startup failed: {error}");
+                let Some((previous, admin)) = last_good.take() else {
+                    std::process::exit(1);
+                };
+                if let Err(error) = admin.restore_running_settings().await {
+                    error!("❌ Failed to roll back managed settings: {error}");
                 }
+                warn!("↩️ Rolled back to the previous configuration");
+                cfg = previous;
+                continue;
             }
-            Err(e) => {
-                error!("❌ Failed to load TLS configuration: {}", e);
+        };
+        last_good = Some((cfg.clone(), Arc::clone(&state.admin)));
+
+        state.admin.enable_auto_reload();
+        if let Some(token) = state.admin.setup_token().await {
+            let admin_url = format!("{}/admin/", state.public_url.trim_end_matches('/'));
+            info!("🔑 First-run admin setup required");
+            info!("🔑 Open {admin_url} and claim admin access with token: {token}");
+        } else if !cfg.admin_enabled {
+            info!("🔒 Admin UI and REST API disabled (headless mode)");
+        }
+
+        // Named binding: dropping the set aborts every background job on reload.
+        let tasks = almond::spawn_background_tasks(&state);
+        let reload = state.admin.reload_notifier();
+        let shutdown = state.shutdown.clone();
+        let app = almond::create_app(state.clone())
+            .merge(almond::standalone_extras(state))
+            .into_make_service();
+
+        let addr = cfg.bind_addr;
+        let listener = match std::net::TcpListener::bind(addr) {
+            Ok(listener) => listener,
+            Err(error) => {
+                error!("❌ Failed to bind to {addr}: {error}");
                 std::process::exit(1);
             }
+        };
+
+        // Open transfers get a grace period and are then cut off: a stalled
+        // download must not hold up a reload, and an upload must not finish
+        // into the index that is about to be replaced.
+        let handle = axum_server::Handle::new();
+        let shutdown_handle = handle.clone();
+        let reload_task = tokio::spawn(async move {
+            reload.notified().await;
+            shutdown_handle.graceful_shutdown(Some(RELOAD_GRACE_PERIOD));
+        });
+
+        let served = if let Some(tls_config) = tls_config {
+            info!("🎧 blossom server listening on https://{addr}");
+            match axum_server::from_tcp_rustls(listener, tls_config) {
+                Ok(server) => server.handle(handle).serve(app).await,
+                Err(error) => Err(error),
+            }
+        } else {
+            info!("🎧 blossom server listening on http://{addr}");
+            match axum_server::from_tcp(listener) {
+                Ok(server) => server.handle(handle).serve(app).await,
+                Err(error) => Err(error),
+            }
+        };
+        reload_task.abort();
+        if let Err(error) = served {
+            error!("❌ Server error: {error}");
+            std::process::exit(1);
         }
-    } else {
-        info!("🎧 blossom server listening on http://{}", addr);
 
-        // Create a TcpListener for HTTP
-        let listener = tokio::net::TcpListener::bind(addr)
-            .await
-            .expect("Failed to bind to address");
-
-        // Start the server (no graceful shutdown - exit immediately on signal)
-        if let Err(e) = axum::serve(listener, app).await {
-            error!("❌ Server error: {}", e);
+        shutdown.cancel();
+        drop(tasks);
+        info!("🔄 Reloading Almond configuration...");
+        match almond::admin::reload_config(&cfg) {
+            Ok(reloaded) => cfg = reloaded,
+            Err(e) => {
+                error!("❌ Failed to reload configuration, keeping previous settings: {e}");
+            }
         }
     }
+}
+
+/// Everything that can fail because of the configuration, before listening.
+async fn start(
+    cfg: &Config,
+) -> Result<(AppState, Option<RustlsConfig>), Box<dyn std::error::Error + Send + Sync>> {
+    let tls_config = if cfg.tls_enabled {
+        info!("🔐 HTTPS enabled");
+        tls::ensure_tls_certificates(&cfg.tls_cert, &cfg.tls_key, cfg.tls_self_signed)
+            .map_err(|e| format!("Failed to setup TLS certificates: {e}"))?;
+        Some(
+            tls::load_tls_config(&cfg.tls_cert, &cfg.tls_key)
+                .await
+                .map_err(|e| format!("Failed to load TLS configuration: {e}"))?,
+        )
+    } else {
+        info!("⚠️  HTTPS disabled - running in HTTP mode");
+        None
+    };
+    Ok((almond::build_state(cfg).await?, tls_config))
 }

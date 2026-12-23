@@ -21,6 +21,8 @@ const ACTIVITY_LIMIT: usize = 10_000;
 #[derive(Deserialize, Default)]
 pub struct Page {
     cursor: Option<String>,
+    offset: Option<usize>,
+    sort: Option<String>,
     limit: Option<usize>,
     search: Option<String>,
     mime_type: Option<String>,
@@ -399,20 +401,20 @@ pub async fn blobs(
 ) -> Result<Json<Value>, AppError> {
     let blocks = records(&state.storage.root.join("admin-blocks")).await?;
     let reports = records(&state.storage.reports).await?;
-    let mut entries = state.file_index.snapshot().await;
-    entries.sort_by(|a, b| a.0.cmp(&b.0));
+    let entries = state.file_index.snapshot().await;
     let limit = page.limit.unwrap_or(50).clamp(1, 100);
-    let filtered: Vec<_> = entries
+    let sort = page.sort.as_deref().unwrap_or("hash");
+    let now_secs = chrono::Utc::now().timestamp().max(0) as u64;
+
+    let mut matched: Vec<_> = entries
         .into_iter()
         .filter(|(hash, meta)| {
-            page.cursor.as_ref().is_none_or(|c| hash > c)
-                && page.search.as_ref().is_none_or(|s| {
-                    hash.contains(s) || meta.pubkey.as_ref().is_some_and(|p| p.to_hex().contains(s))
-                })
-                && page
-                    .mime_type
-                    .as_ref()
-                    .is_none_or(|s| meta.mime_type.as_ref().is_some_and(|m| m.starts_with(s)))
+            page.search.as_ref().is_none_or(|s| {
+                hash.contains(s) || meta.pubkey.as_ref().is_some_and(|p| p.to_hex().contains(s))
+            }) && page
+                .mime_type
+                .as_ref()
+                .is_none_or(|s| meta.mime_type.as_ref().is_some_and(|m| m.starts_with(s)))
                 && page.min_size.is_none_or(|n| meta.size >= n)
                 && page.max_size.is_none_or(|n| meta.size <= n)
                 && page.created_after.is_none_or(|n| meta.created_at >= n)
@@ -431,9 +433,7 @@ pub async fn blobs(
                 && page.expiration.as_ref().is_none_or(|s| match s.as_str() {
                     "set" => meta.expiration.is_some(),
                     "none" => meta.expiration.is_none(),
-                    "expired" => meta
-                        .expiration
-                        .is_some_and(|t| t <= chrono::Utc::now().timestamp().max(0) as u64),
+                    "expired" => meta.expiration.is_some_and(|t| t <= now_secs),
                     _ => false,
                 })
                 && page.moderation.as_ref().is_none_or(|s| {
@@ -453,19 +453,65 @@ pub async fn blobs(
                     }
                 })
         })
-        .take(limit + 1)
         .collect();
-    let next = if filtered.len() > limit {
-        Some(filtered[limit - 1].0.clone())
+
+    let total_matched = matched.len();
+
+    match sort {
+        "newest" => matched.sort_by(|a, b| {
+            b.1.created_at
+                .cmp(&a.1.created_at)
+                .then_with(|| a.0.cmp(&b.0))
+        }),
+        "oldest" => matched.sort_by(|a, b| {
+            a.1.created_at
+                .cmp(&b.1.created_at)
+                .then_with(|| a.0.cmp(&b.0))
+        }),
+        "largest" => matched.sort_by(|a, b| b.1.size.cmp(&a.1.size).then_with(|| a.0.cmp(&b.0))),
+        "smallest" => matched.sort_by(|a, b| a.1.size.cmp(&b.1.size).then_with(|| a.0.cmp(&b.0))),
+        _ => matched.sort_by(|a, b| a.0.cmp(&b.0)),
+    }
+
+    let (page_items, next_cursor, next_offset) = if let Some(offset) = page.offset {
+        let slice: Vec<_> = matched.into_iter().skip(offset).take(limit + 1).collect();
+        let has_more = slice.len() > limit;
+        let next_off = if has_more { Some(offset + limit) } else { None };
+        let items: Vec<_> = slice.into_iter().take(limit).collect();
+        (items, None, next_off)
+    } else if sort == "hash" {
+        let slice: Vec<_> = matched
+            .into_iter()
+            .filter(|(hash, _)| page.cursor.as_ref().is_none_or(|c| hash > c))
+            .take(limit + 1)
+            .collect();
+        let next = if slice.len() > limit {
+            Some(slice[limit - 1].0.clone())
+        } else {
+            None
+        };
+        let items: Vec<_> = slice.into_iter().take(limit).collect();
+        let next_off = if next.is_some() { Some(limit) } else { None };
+        (items, next, next_off)
     } else {
-        None
+        let slice: Vec<_> = matched.into_iter().take(limit + 1).collect();
+        let has_more = slice.len() > limit;
+        let next_off = if has_more { Some(limit) } else { None };
+        let items: Vec<_> = slice.into_iter().take(limit).collect();
+        (items, None, next_off)
     };
-    let items: Vec<_> = filtered
+
+    let items: Vec<_> = page_items
         .into_iter()
-        .take(limit)
         .map(|(hash, metadata)| json!({"hash":hash,"metadata":&*metadata}))
         .collect();
-    Ok(Json(json!({"items":items,"next_cursor":next})))
+    Ok(Json(json!({
+        "items": items,
+        "total_matched": total_matched,
+        "offset": page.offset.unwrap_or(0),
+        "next_offset": next_offset,
+        "next_cursor": next_cursor,
+    })))
 }
 pub async fn blob(
     State(state): State<AppState>,
@@ -493,8 +539,57 @@ pub async fn blob(
         json!({"hash":hash,"metadata":&*metadata,"reports":reports,"blocked":blocked}),
     ))
 }
+fn mime_category(mime: Option<&str>) -> &'static str {
+    let Some(mime) = mime else {
+        return "other";
+    };
+    match mime.split('/').next().unwrap_or("") {
+        "image" => "image",
+        "video" => "video",
+        "audio" => "audio",
+        "text" => "text",
+        "application" => "application",
+        _ => "other",
+    }
+}
+
+/// Quarantined blobs, not files: a local blob has its bytes and a metadata
+/// record there, an S3 blob only the record.
+async fn count_quarantined(dir: &std::path::Path) -> usize {
+    let Ok(mut entries) = tokio::fs::read_dir(dir).await else {
+        return 0;
+    };
+    let mut hashes = std::collections::HashSet::new();
+    while let Ok(Some(entry)) = entries.next_entry().await {
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        let hash = name.split('.').next().unwrap_or_default();
+        if file_storage::validate_sha256_format(hash).is_ok() {
+            hashes.insert(hash.to_owned());
+        }
+    }
+    hashes.len()
+}
+
+async fn count_files_in_dir(dir: &std::path::Path) -> usize {
+    let Ok(mut entries) = tokio::fs::read_dir(dir).await else {
+        return 0;
+    };
+    let mut count = 0usize;
+    while let Ok(Some(entry)) = entries.next_entry().await {
+        if entry.file_name().to_string_lossy().contains(".tmp-") {
+            continue;
+        }
+        if entry.file_type().await.is_ok_and(|t| t.is_file()) {
+            count += 1;
+        }
+    }
+    count
+}
+
 pub async fn status(State(state): State<AppState>) -> Result<Json<Value>, AppError> {
     let stats = state.file_index.stats().await;
+    let snapshot = state.file_index.snapshot().await;
     let reports = records(&state.storage.reports).await?;
     let reviews = records(&state.storage.root.join("admin-reviews")).await?;
     let outstanding = reports
@@ -513,9 +608,101 @@ pub async fn status(State(state): State<AppState>) -> Result<Json<Value>, AppErr
                 .any(|v| v["report_id"] == r["event"]["id"] && v["hash"].as_str() == Some(*hash))
         })
         .count();
-    Ok(Json(
-        json!({"blob_count":stats.count,"total_bytes":stats.total_bytes,"max_total_size":state.max_total_size,"max_total_files":state.max_total_files,"outstanding_reports":outstanding,"s3":state.native_s3.as_ref().map(|s| format!("{:?}",s.status()))}),
-    ))
+
+    let mut by_category = std::collections::BTreeMap::<&'static str, (usize, u64)>::new();
+    let mut by_mime = std::collections::HashMap::<String, (usize, u64)>::new();
+    let mut upload_origin = (0usize, 0u64);
+    let mut upstream_origin = (0usize, 0u64);
+    let mut local_backend = (0usize, 0u64);
+    let mut s3_backend = (0usize, 0u64);
+    let mut expiring_count = 0usize;
+
+    for (_, meta) in &snapshot {
+        let cat = mime_category(meta.mime_type.as_deref());
+        let entry = by_category.entry(cat).or_default();
+        entry.0 += 1;
+        entry.1 += meta.size;
+
+        let mime_key = meta
+            .mime_type
+            .clone()
+            .unwrap_or_else(|| "application/octet-stream".to_owned());
+        let mime_entry = by_mime.entry(mime_key).or_default();
+        mime_entry.0 += 1;
+        mime_entry.1 += meta.size;
+
+        match meta.origin {
+            crate::models::BlobOrigin::Upload => {
+                upload_origin.0 += 1;
+                upload_origin.1 += meta.size;
+            }
+            crate::models::BlobOrigin::UpstreamCache => {
+                upstream_origin.0 += 1;
+                upstream_origin.1 += meta.size;
+            }
+        }
+        match &meta.location {
+            FileLocation::Local(_) => {
+                local_backend.0 += 1;
+                local_backend.1 += meta.size;
+            }
+            FileLocation::S3 { .. } => {
+                s3_backend.0 += 1;
+                s3_backend.1 += meta.size;
+            }
+        }
+        if meta.expiration.is_some() {
+            expiring_count += 1;
+        }
+    }
+
+    let mut top_mimes: Vec<(String, usize, u64)> = by_mime
+        .into_iter()
+        .map(|(mime, (count, bytes))| (mime, count, bytes))
+        .collect();
+    top_mimes.sort_by(|a, b| b.2.cmp(&a.2).then_with(|| a.0.cmp(&b.0)));
+    top_mimes.truncate(20);
+
+    let by_category_json: serde_json::Map<String, Value> = by_category
+        .into_iter()
+        .map(|(k, (count, bytes))| (k.to_owned(), json!({"count": count, "bytes": bytes})))
+        .collect();
+    let by_mime_json: Vec<Value> = top_mimes
+        .into_iter()
+        .map(|(mime_type, count, bytes)| {
+            json!({"mime_type": mime_type, "count": count, "bytes": bytes})
+        })
+        .collect();
+
+    let blocked_count = count_files_in_dir(&state.storage.root.join("admin-blocks")).await;
+    let quarantined_count = count_quarantined(&state.storage.quarantine).await;
+    let wot_trusted_count = state.trusted_pubkeys.read().await.len();
+    let dvm_pubkey_count = state.dvm_pubkeys.read().await.len();
+
+    Ok(Json(json!({
+        "blob_count": stats.count,
+        "total_bytes": stats.total_bytes,
+        "max_total_size": state.max_total_size,
+        "max_total_files": state.max_total_files,
+        "outstanding_reports": outstanding,
+        "blocked_count": blocked_count,
+        "quarantined_count": quarantined_count,
+        "expiring_count": expiring_count,
+        "uptime_secs": state.started_at.elapsed().as_secs(),
+        "wot_trusted_count": wot_trusted_count,
+        "dvm_pubkey_count": dvm_pubkey_count,
+        "s3": state.native_s3.as_ref().map(|s| format!("{:?}", s.status())),
+        "by_category": by_category_json,
+        "by_mime_type": by_mime_json,
+        "by_origin": {
+            "upload": {"count": upload_origin.0, "bytes": upload_origin.1},
+            "upstream_cache": {"count": upstream_origin.0, "bytes": upstream_origin.1},
+        },
+        "by_backend": {
+            "local": {"count": local_backend.0, "bytes": local_backend.1},
+            "s3": {"count": s3_backend.0, "bytes": s3_backend.1},
+        },
+    })))
 }
 pub async fn reports(
     State(state): State<AppState>,

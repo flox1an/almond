@@ -1,22 +1,380 @@
 <!doctype html>
 <html lang="en">
 <head>
-<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="referrer" content="no-referrer">
-<title>Almond administration</title><link rel="stylesheet" href="/admin/style.css">
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="referrer" content="no-referrer">
+  <title>Almond Console</title>
+  <link rel="stylesheet" href="/admin/style.css">
 </head>
 <body>
-<header class="top"><a class="brand" href="/">almond <span>/ admin</span></a><div id="identity">Not connected</div></header>
-<div class="layout">
-<aside><nav aria-label="Administration"><a href="#overview">Overview</a><a href="#blobs">Blobs</a><a href="#reports">Reports</a><a href="#access">Access</a><a href="#settings">Settings</a><a href="#wallet">Wallet</a><a href="#activity">Activity</a></nav></aside>
-<main><div id="notice" role="status" aria-live="polite"></div>
-<section id="connect"><h1>Administration</h1><p>Connect an authorized Nostr signer to administer this Almond server. Each request requires a signature.</p><div class="row"><button id="extension">Connect browser signer</button><button id="disconnect" class="secondary" hidden>Disconnect</button></div><form id="bunker-form"><label for="bunker">Remote signer bunker URI</label><div class="row"><input id="bunker" type="url" placeholder="bunker://…" autocomplete="off" required><button type="submit" class="secondary">Connect remote signer</button></div><p class="hint">Your signer may ask you to approve requests. Never enter a private key here.</p></form></section>
-<div id="workspace" hidden>
-<section id="overview"><h1>Overview</h1><p>Current server state and operational availability.</p><div id="overview-data" class="data"></div><button data-refresh="overview" class="secondary">Refresh overview</button></section>
-<section id="blobs" hidden><h1>Blobs</h1><p>Removing a copy does not block the hash. Moderation takes precedence over paid retention and does not issue refunds.</p><form id="blob-search"><div class="row"><label for="blob-query">Hash or uploader</label><input id="blob-query" placeholder="Full hash or pubkey"><label for="blob-type">Media type</label><input id="blob-type" placeholder="image/"><label for="blob-backend">Backend</label><select id="blob-backend"><option value="">Any</option><option value="local">Local</option><option value="s3">S3</option></select></div><div class="row"><label for="blob-min-size">Minimum bytes</label><input id="blob-min-size" type="number" min="0"><label for="blob-max-size">Maximum bytes</label><input id="blob-max-size" type="number" min="0"><label for="blob-origin">Origin</label><select id="blob-origin"><option value="">Any</option><option value="upload">Upload</option><option value="upstream">Upstream</option></select></div><div class="row"><label for="blob-after">Created after (Unix seconds)</label><input id="blob-after" type="number" min="0"><label for="blob-before">Created before (Unix seconds)</label><input id="blob-before" type="number" min="0"><label for="blob-expiration">Expiration</label><select id="blob-expiration"><option value="">Any</option><option value="set">Set</option><option value="none">None</option><option value="expired">Expired</option></select><label for="blob-moderation">Moderation</label><select id="blob-moderation"><option value="">Any</option><option value="blocked">Blocked</option><option value="reported">Reported</option><option value="clear">Clear</option></select><button>Apply filters</button></div></form><div id="blob-data" class="data" aria-live="polite"></div><div id="blob-pages" class="row"></div><div id="blob-detail" class="data"></div><form id="actions"><h2>Moderation action</h2><label for="hashes">Hashes, one per line (maximum 100)</label><textarea id="hashes" required rows="3"></textarea><label for="action">Action</label><select id="action"><option>quarantine</option><option>restore</option><option>delete</option><option>block</option><option>unblock</option><option>dismiss</option></select><label for="reason">Reason</label><textarea id="reason" required maxlength="2048"></textarea><button>Apply action</button></form><div id="action-result" class="data" aria-live="polite"></div></section>
-<section id="reports" hidden><h1>Reports and quarantine</h1><p>Review reports before opening potentially harmful content. Processing and human review are separate states.</p><div id="report-data" class="data" aria-live="polite"></div><div id="report-pages" class="row"></div><button data-refresh="reports" class="secondary">Refresh reports</button></section>
-<section id="access" hidden><h1>Access</h1><p>Root administrators are deployment-managed. Collaborators have full administrative access.</p><div id="access-data" class="data"></div><form id="collaborators"><label for="collaborator-keys">Collaborator public keys, one per line</label><textarea id="collaborator-keys" rows="4"></textarea><button>Save collaborators</button></form><h2>Blocked hashes</h2><div id="blocks-data" class="data"></div></section>
-<section id="settings" hidden><h1>Settings</h1><p>Deployment-owned values cannot be overridden here. Saved settings require a restart unless explicitly stated otherwise.</p><div id="settings-data" class="data"></div><form id="setting-form"><h2>Change a managed value</h2><label for="setting-name">Setting</label><select id="setting-name" required></select><label for="setting-value">Value</label><input id="setting-value"><label class="check"><input id="setting-reset" type="checkbox"> Reset managed value instead</label><button>Save setting</button></form></section>
-<section id="wallet" hidden><h1>Wallet</h1><p>Withdrawals produce bearer ecash. Keep tokens private. Reuse the same request ID and amount when retrying an uncertain withdrawal.</p><div id="wallet-data" class="data"></div><form id="withdraw-form"><label for="amount">Amount</label><input id="amount" type="number" min="1" required><label for="request-id">Request ID</label><input id="request-id" required><button>Withdraw</button></form><form id="lookup-form"><label for="lookup-id">Withdrawal request ID</label><div class="row"><input id="lookup-id" required><button class="secondary">Look up</button><button type="button" id="reclaim" class="secondary">Reclaim</button></div></form><div id="withdrawal-data" class="data"></div></section>
-<section id="activity" hidden><h1>Activity</h1><p>Recorded administrative intent and outcomes. An interrupted action may need reconciliation.</p><div id="activity-data" class="data"></div><button data-refresh="activity" class="secondary">Refresh activity</button></section>
-</div></main></div><script type="module" src="/admin/app.js"></script>
-</body></html>
+  <div class="shell">
+    <aside class="sidebar" aria-label="Primary navigation">
+      <div class="sidebar-head">
+        <a class="brand" href="/">
+          <svg class="brand-mark" viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.75" aria-hidden="true">
+            <path d="M12 3C7.5 7 5 10.6 5 14.2A7 7 0 0 0 19 14.2C19 10.6 16.5 7 12 3Z"/>
+            <path d="M12 9v9"/>
+            <path d="M8.8 13.5 12 16l3.2-2.5"/>
+          </svg>
+          <span class="brand-name">almond</span>
+          <span class="brand-tag">CONSOLE</span>
+        </a>
+      </div>
+
+      <nav class="nav" id="sidebar-nav" aria-label="Administration" hidden>
+        <a href="#overview" data-section="overview">
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg>
+          <span>Overview</span>
+        </a>
+        <a href="#blobs" data-section="blobs">
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h10"/></svg>
+          <span>Blobs</span>
+          <span class="nav-count" id="nav-blob-count"></span>
+        </a>
+        <a href="#reports" data-section="reports">
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="M12 9v4m0 4h.01M10.3 3.8 2.4 17.5a2 2 0 0 0 1.7 3h15.8a2 2 0 0 0 1.7-3L13.7 3.8a2 2 0 0 0-3.4 0Z"/></svg>
+          <span>Reports</span>
+          <span class="nav-count alert" id="nav-report-count"></span>
+        </a>
+        <a href="#settings" data-section="settings">
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1Z"/></svg>
+          <span>Settings</span>
+          <span class="nav-count staged" id="nav-staged-count"></span>
+        </a>
+        <a href="#access" data-section="access">
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><rect x="3" y="11" width="18" height="10" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
+          <span>Access</span>
+        </a>
+        <a href="#wallet" data-section="wallet">
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7Z"/><path d="M16 12h5"/></svg>
+          <span>Wallet</span>
+        </a>
+        <a href="#activity" data-section="activity">
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg>
+          <span>Activity</span>
+        </a>
+      </nav>
+
+      <div class="sidebar-foot">
+        <div class="node-status">
+          <span class="pulse-dot" id="status-dot"></span>
+          <span class="mono" id="status-label">STANDBY</span>
+          <span class="mono muted" id="status-uptime"></span>
+        </div>
+        <div class="identity-box" id="identity-box" hidden>
+          <div class="identity-row">
+            <span class="mono" id="identity-key" title=""></span>
+            <span class="pill" id="identity-role"></span>
+          </div>
+          <button id="disconnect" type="button" class="btn ghost small full">Disconnect</button>
+        </div>
+      </div>
+    </aside>
+
+    <main class="main">
+      <div id="notice" class="notice" role="status" aria-live="polite"></div>
+
+      <!-- First-run setup & Nostr authentication -->
+      <section id="auth-gate" class="auth-gate">
+        <div class="notice warn" id="origin-warning" hidden></div>
+        <div class="auth-panel" id="setup-panel" hidden>
+          <h1>Claim this Almond node</h1>
+          <p class="lead">No administrator is configured yet. Paste the one-time setup token printed in your Almond terminal logs and sign with your Nostr key to become root administrator.</p>
+
+          <div class="field">
+            <label for="setup-token">One-time setup token</label>
+            <input id="setup-token" class="mono" type="text" placeholder="Paste token from terminal logs…" autocomplete="off" spellcheck="false">
+          </div>
+
+          <div class="auth-actions">
+            <button id="setup-extension" type="button" class="btn primary">Claim with browser signer (NIP-07)</button>
+          </div>
+
+          <div class="divider"><span>or use a remote signer</span></div>
+
+          <form id="setup-bunker-form" class="inline-form">
+            <input id="setup-bunker" class="mono" type="url" placeholder="bunker://…" autocomplete="off" required>
+            <button type="submit" class="btn secondary">Claim via bunker</button>
+          </form>
+        </div>
+
+        <div class="auth-panel" id="connect-panel" hidden>
+          <h1>Connect administrator key</h1>
+          <p class="lead">Authenticate with an authorized Nostr signer. Every administrative request is signed via NIP-98 — no passwords or private keys are ever sent to this server.</p>
+
+          <div class="auth-actions">
+            <button id="extension" type="button" class="btn primary">Connect browser signer (NIP-07)</button>
+          </div>
+
+          <div class="divider"><span>or connect a remote signer</span></div>
+
+          <form id="bunker-form" class="inline-form">
+            <input id="bunker" class="mono" type="url" placeholder="bunker://…" autocomplete="off" required>
+            <button type="submit" class="btn secondary">Connect bunker</button>
+          </form>
+          <p class="hint">Your signer may prompt to approve kind 27235 signing permissions.</p>
+        </div>
+      </section>
+
+      <!-- Authenticated workspace -->
+      <div id="workspace" hidden>
+        <!-- Overview -->
+        <section id="overview" class="view">
+          <header class="view-head">
+            <div>
+              <h1>Overview</h1>
+              <p class="view-sub">Live storage telemetry, index breakdown, and operational health.</p>
+            </div>
+            <button data-refresh="overview" type="button" class="btn secondary small">Refresh</button>
+          </header>
+
+          <div class="telemetry-grid" id="overview-metrics"></div>
+
+          <div class="panel">
+            <div class="panel-head">
+              <h2>Media breakdown</h2>
+              <span class="muted small">Click a category to filter blobs</span>
+            </div>
+            <div class="stacked-bar" id="category-bar"></div>
+            <div class="category-legend" id="category-legend"></div>
+          </div>
+
+          <div class="split-grid">
+            <div class="panel">
+              <div class="panel-head">
+                <h2>Top MIME types</h2>
+              </div>
+              <div id="mime-table"></div>
+            </div>
+
+            <div class="panel">
+              <div class="panel-head">
+                <h2>Distribution &amp; services</h2>
+              </div>
+              <div id="distribution-list"></div>
+            </div>
+          </div>
+        </section>
+
+        <!-- Blobs -->
+        <section id="blobs" class="view" hidden>
+          <header class="view-head">
+            <div>
+              <h1>Blob browser</h1>
+              <p class="view-sub" id="blob-summary">Inspect, filter, preview, and moderate indexed media.</p>
+            </div>
+            <div class="row">
+              <input id="upload-input" type="file" multiple hidden>
+              <button id="upload-button" type="button" class="btn primary small">Upload files</button>
+              <button data-refresh="blobs" type="button" class="btn secondary small">Refresh</button>
+            </div>
+          </header>
+
+          <form id="blob-search" class="filter-bar">
+            <div class="filter-row">
+              <input id="blob-query" class="mono grow" placeholder="Filter by SHA-256 hash…">
+              <select id="blob-sort" aria-label="Sort order">
+                <option value="newest">Newest first</option>
+                <option value="oldest">Oldest first</option>
+                <option value="largest">Largest first</option>
+                <option value="smallest">Smallest first</option>
+                <option value="hash">Hash (A–Z)</option>
+              </select>
+              <select id="blob-origin" aria-label="Origin">
+                <option value="">All origins</option>
+                <option value="upload">Uploads</option>
+                <option value="upstream">Upstream cache</option>
+              </select>
+              <select id="blob-moderation" aria-label="Moderation">
+                <option value="">All states</option>
+                <option value="clear">Clear</option>
+                <option value="reported">Reported</option>
+                <option value="blocked">Blocked</option>
+              </select>
+              <button type="submit" class="btn primary small">Filter</button>
+            </div>
+            <div class="filter-row chips-row">
+              <div class="chip-group" id="mime-chips" role="group" aria-label="Media type filter">
+                <button type="button" class="chip active" data-mime="">All</button>
+                <button type="button" class="chip" data-mime="image/">Images</button>
+                <button type="button" class="chip" data-mime="video/">Video</button>
+                <button type="button" class="chip" data-mime="audio/">Audio</button>
+                <button type="button" class="chip" data-mime="application/">Application</button>
+                <button type="button" class="chip" data-mime="text/">Text</button>
+              </div>
+              <input id="blob-type" class="mono small-input" placeholder="Custom MIME prefix…">
+              <input id="blob-min" class="mono size-input" type="number" min="0" step="any" placeholder="Min MB" aria-label="Minimum size in MB">
+              <input id="blob-max" class="mono size-input" type="number" min="0" step="any" placeholder="Max MB" aria-label="Maximum size in MB">
+              <select id="blob-backend" aria-label="Storage backend">
+                <option value="">Any backend</option>
+                <option value="local">Local</option>
+                <option value="s3">S3</option>
+              </select>
+            </div>
+          </form>
+
+          <div id="blob-detail" class="panel detail-drawer" hidden></div>
+
+          <div class="panel table-wrap">
+            <div id="blob-data"></div>
+          </div>
+          <div id="blob-pages" class="pager"></div>
+        </section>
+
+        <!-- Reports -->
+        <section id="reports" class="view" hidden>
+          <header class="view-head">
+            <div>
+              <h1>Reports &amp; quarantine</h1>
+              <p class="view-sub">Review BUD-09 reports before opening potentially harmful content.</p>
+            </div>
+            <button data-refresh="reports" type="button" class="btn secondary small">Refresh</button>
+          </header>
+          <div id="report-data"></div>
+          <div id="report-pages" class="pager"></div>
+        </section>
+
+        <!-- Settings -->
+        <section id="settings" class="view" hidden>
+          <header class="view-head">
+            <div>
+              <h1>Settings</h1>
+              <p class="view-sub">Change what you like, then save once. The server then restarts within seconds, which interrupts running uploads and downloads.</p>
+            </div>
+            <button data-refresh="settings" type="button" class="btn secondary small">Refresh</button>
+          </header>
+
+          <div class="tab-bar" id="settings-tabs">
+            <button type="button" class="tab active" data-group="basics">Basics</button>
+            <button type="button" class="tab" data-group="people">People</button>
+            <button type="button" class="tab" data-group="files">Files and limits</button>
+            <button type="button" class="tab" data-group="location">Storage location</button>
+            <button type="button" class="tab" data-group="others">Other servers</button>
+            <button type="button" class="tab" data-group="payments">Payments</button>
+          </div>
+
+          <div id="settings-groups"></div>
+
+          <div class="staged-bar" id="staged-bar" hidden>
+            <details class="staged-info">
+              <summary id="staged-summary"></summary>
+              <ul id="staged-list"></ul>
+            </details>
+            <div class="staged-actions">
+              <button type="button" id="staged-discard" class="btn ghost small">Discard</button>
+              <button type="button" id="staged-save" class="btn primary small">Save changes</button>
+            </div>
+          </div>
+        </section>
+
+        <!-- Access -->
+        <section id="access" class="view" hidden>
+          <header class="view-head">
+            <div>
+              <h1>Access control</h1>
+              <p class="view-sub">Manage root administrators, collaborators, and blocked SHA-256 hashes.</p>
+            </div>
+            <button data-refresh="access" type="button" class="btn secondary small">Refresh</button>
+          </header>
+
+          <div class="split-grid">
+            <div class="panel">
+              <h2>Root administrators</h2>
+              <p class="muted small">Configured via CLI/environment or first-run setup.</p>
+              <div id="roots-list"></div>
+
+              <h2 class="mt">Collaborators</h2>
+              <p class="muted small">Additional Nostr pubkeys (hex or npub) granted full admin console access.</p>
+              <form id="collaborators">
+                <textarea id="collaborator-keys" class="mono" rows="4" placeholder="npub1… or hex pubkey, one per line"></textarea>
+                <div class="form-foot">
+                  <button type="submit" class="btn primary small">Save collaborators</button>
+                </div>
+              </form>
+            </div>
+
+            <div class="panel">
+              <h2>Blocked hashes</h2>
+              <p class="muted small">Blocked hashes are permanently refused for upload, mirror, and restore.</p>
+              <div id="blocks-data"></div>
+            </div>
+          </div>
+        </section>
+
+        <!-- Wallet -->
+        <section id="wallet" class="view" hidden>
+          <header class="view-head">
+            <div>
+              <h1>Cashu wallet</h1>
+              <p class="view-sub">Inspect balance and withdraw bearer ecash tokens.</p>
+            </div>
+            <button data-refresh="wallet" type="button" class="btn secondary small">Refresh</button>
+          </header>
+
+          <div id="wallet-data" class="panel"></div>
+
+          <div class="split-grid" id="wallet-controls" hidden>
+            <form id="withdraw-form" class="panel">
+              <h2>Withdraw ecash</h2>
+              <p class="muted small">Reuse the same request ID and amount when retrying an uncertain withdrawal.</p>
+              <div class="field">
+                <label for="amount">Amount (sats)</label>
+                <input id="amount" class="mono" type="number" min="1" required>
+              </div>
+              <div class="field">
+                <label for="request-id">Request ID</label>
+                <input id="request-id" class="mono" required>
+              </div>
+              <button type="submit" class="btn primary small">Withdraw</button>
+            </form>
+
+            <form id="lookup-form" class="panel">
+              <h2>Lookup or reclaim</h2>
+              <p class="muted small">Inspect a previous withdrawal or reclaim an unspent token.</p>
+              <div class="field">
+                <label for="lookup-id">Withdrawal request ID</label>
+                <input id="lookup-id" class="mono" required>
+              </div>
+              <div class="row">
+                <button type="submit" class="btn secondary small">Look up</button>
+                <button type="button" id="reclaim" class="btn danger small">Reclaim</button>
+              </div>
+            </form>
+          </div>
+
+          <div id="withdrawal-data" class="panel" hidden></div>
+        </section>
+
+        <!-- Activity -->
+        <section id="activity" class="view" hidden>
+          <header class="view-head">
+            <div>
+              <h1>Activity log</h1>
+              <p class="view-sub">Recorded administrative moderation actions and outcomes.</p>
+            </div>
+            <button data-refresh="activity" type="button" class="btn secondary small">Refresh</button>
+          </header>
+          <div id="activity-data"></div>
+          <div id="activity-pages" class="pager"></div>
+        </section>
+      </div>
+    </main>
+  </div>
+  <dialog id="dialog" class="dialog" aria-labelledby="dialog-title">
+    <form method="dialog" id="dialog-form">
+      <h2 id="dialog-title"></h2>
+      <p id="dialog-body" class="muted"></p>
+      <div class="field" id="dialog-field">
+        <label for="dialog-input" id="dialog-label"></label>
+        <textarea id="dialog-input" rows="3" maxlength="2048"></textarea>
+      </div>
+      <div class="row dialog-actions">
+        <button type="button" id="dialog-cancel" class="btn ghost small">Cancel</button>
+        <button type="submit" id="dialog-confirm" class="btn primary small"></button>
+      </div>
+    </form>
+  </dialog>
+  <script type="module" src="/admin/app.js"></script>
+</body>
+</html>

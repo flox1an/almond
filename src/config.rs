@@ -93,10 +93,13 @@ pub struct Config {
     #[arg(long, value_name = "FILE")]
     pub config: Option<PathBuf>,
 
+    /// Enable the /admin web UI, admin REST API, and managed config.json (false = headless CLI/env mode)
+    #[arg(long, value_name = "BOOL", default_value_t = true, num_args = 0..=1, default_missing_value = "true", action = ArgAction::Set, value_parser = BoolishValueParser::new())]
+    pub admin_enabled: bool,
     /// Deployment-owned administrator Nostr public keys
     #[arg(long, value_name = "NPUB", value_delimiter = ',', value_parser = parse_npub)]
     pub admin_npubs: Vec<PublicKey>,
-    /// Optional managed settings JSON file
+    /// Managed settings JSON file (defaults to <storage-path>/config.json in standalone mode; set to 'none' to disable)
     #[arg(long, value_name = "FILE")]
     pub managed_config: Option<PathBuf>,
 
@@ -398,6 +401,11 @@ impl Config {
         if self.cleanup_interval.is_zero() {
             return Err(ConfigError::new(
                 "ALMOND_CLEANUP_INTERVAL must be greater than zero",
+            ));
+        }
+        if self.dvm_refresh_interval.is_zero() {
+            return Err(ConfigError::new(
+                "ALMOND_DVM_REFRESH_INTERVAL must be greater than zero",
             ));
         }
         if self.auth_max_ttl.is_zero() {

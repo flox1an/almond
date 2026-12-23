@@ -237,6 +237,10 @@ pub const INVENTORY_MAX_AGE_SECS: u64 = 60;
 #[derive(Clone)]
 pub struct AppState {
     pub admin: Arc<crate::admin::AdminState>,
+    pub admin_enabled: bool,
+    pub started_at: Instant,
+    /// Cancelled once this state is replaced; stops work that outlives requests.
+    pub shutdown: tokio_util::sync::CancellationToken,
     pub storage: StorageLayout,
     pub blob_mutation_locks: Arc<BlobMutationLocks>,
     /// Superseded copies whose deletion failed after a preferred entry was indexed.
@@ -341,6 +345,18 @@ pub struct AppState {
 }
 
 impl AppState {
+    /// Run work that outlives its request but must not outlive this state:
+    /// after a reload it would store blobs the new index never learns about.
+    pub fn spawn_detached(&self, work: impl std::future::Future<Output = ()> + Send + 'static) {
+        let shutdown = self.shutdown.clone();
+        tokio::spawn(async move {
+            tokio::select! {
+                () = shutdown.cancelled() => {}
+                () = work => {}
+            }
+        });
+    }
+
     /// Status of the native S3 backend; `None` when S3 is not configured.
     #[must_use]
     pub fn s3_status(&self) -> Option<crate::services::native_storage::S3Status> {
