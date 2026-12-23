@@ -1,0 +1,686 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="referrer" content="no-referrer" />
+    <title>Keep a file longer</title>
+    <style>
+{{css}}      main { margin-top: 0; }
+      form, .pay, #send { display: flex; flex-direction: column; gap: 1.1rem; margin-top: 1.75rem; }
+      label { display: block; font-weight: 600; font-size: 15px; }
+      input, select, textarea {
+        display: block; width: 100%; margin-top: 0.35rem; padding: 0.6rem 0.75rem;
+        background: var(--recessed); color: var(--fg); border: 1px solid var(--line-strong); border-radius: 6px; font: inherit; font-weight: 400;
+      }
+      textarea { font: 13px/1.5 ui-monospace, Menlo, Consolas, monospace; resize: vertical; }
+      button { align-self: flex-start; padding: 0.6rem 1.1rem; border: 1px solid var(--line-strong); border-radius: 6px; background: var(--surface); color: var(--fg); font: inherit; font-weight: 600; cursor: pointer; }
+      button.primary { background: var(--accent); border-color: var(--accent); color: #120609; }
+      button:disabled { opacity: 0.55; cursor: wait; }
+      .status { white-space: pre-line; overflow-wrap: anywhere; }
+      .status:empty { display: none; }
+      .status[data-kind="ok"] { color: #4cd9a4; }
+      .status[data-kind="warn"] { color: #e6a94c; }
+      .status[data-kind="err"] { color: #ff99a6; }
+      #status { margin-top: 1.25rem; }
+      .pay dl { margin: 0; }
+      .qr { width: min(100%, 15rem); border-radius: 6px; overflow: hidden; }
+      .qr svg { display: block; }
+      .check { display: flex; gap: 0.6rem; align-items: flex-start; font-weight: 400; }
+      .check input { width: 1rem; height: 1rem; margin: 0.3rem 0 0; flex-shrink: 0; accent-color: var(--accent); }
+      .small { font-size: 14px; }
+    </style>
+  </head>
+  <body>
+    <main>
+      <h1>Keep a file longer</h1>
+      <p class="muted">Anyone can pay to keep a file on this server. You need no account, only a Cashu wallet. You pay only for time that is not paid yet.</p>
+      <form id="form">
+        <label>Link to the file<input type="text" id="file" autocomplete="off" spellcheck="false" required /></label>
+        <label>Keep it from today for
+          <select id="days">
+            <option value="30">1 month</option>
+            <option value="90" selected>3 months</option>
+            <option value="180">6 months</option>
+            <option value="360">12 months</option>
+          </select>
+        </label>
+        <button id="price" class="primary">Show price</button>
+      </form>
+      <p id="status" class="status" role="status"></p>
+      <dl id="result" hidden></dl>
+      <div id="pay" class="pay" hidden>
+        <dl>
+          <div><dt>Price</dt><dd data-r="price"></dd></div>
+          <div><dt>Accepted mint</dt><dd data-r="mints"></dd></div>
+        </dl>
+        <p class="muted small">Create a token for this price in your Cashu wallet and paste it below. If the mint charges a fee, add it. Some wallets can scan the code to fill in the price.</p>
+        <div class="qr" data-r="qr" role="img" aria-label="QR code of the payment request" hidden></div>
+        <details class="small"><summary>Payment request as text</summary>
+          <textarea data-r="req" rows="3" readonly aria-label="Payment request"></textarea>
+          <button type="button" data-r="copyreq">Copy</button>
+        </details>
+        <label>Cashu token<textarea data-r="token" rows="4" placeholder="cashuB…" autocomplete="off" spellcheck="false"></textarea></label>
+        <p class="status small" data-r="check" aria-live="polite"></p>
+        <label class="check" data-r="over" hidden><input type="checkbox" data-r="ack" /> <span>I agree that the server keeps the extra <span data-r="overamt"></span>.</span></label>
+      </div>
+      <div id="send" hidden>
+        <button type="button" id="send-button" class="primary">Pay and keep the file</button>
+      </div>
+      <p id="send-status" class="status" role="status"></p>
+    </main>
+    <footer><a href="/">About this server</a></footer>
+    <script>
+      "use strict";
+      const $ = (id) => document.getElementById(id);
+      const now = () => Math.floor(Date.now() / 1000);
+
+      function say(el, text, kind = "") {
+        el.textContent = text;
+        el.dataset.kind = kind;
+      }
+      function when(sec) {
+        const d = new Date(sec * 1000);
+        return d.toLocaleString(undefined, { dateStyle: "long", timeStyle: "short" });
+      }
+      function rows(el, entries) {
+        el.replaceChildren(
+          ...entries
+            .filter(([, v]) => v != null && v !== "")
+            .map(([k, v]) => {
+              const div = document.createElement("div");
+              const dt = document.createElement("dt");
+              const dd = document.createElement("dd");
+              dt.textContent = k;
+              if (v instanceof Node) dd.append(v);
+              else dd.textContent = String(v);
+              div.append(dt, dd);
+              return div;
+            })
+        );
+        el.hidden = false;
+      }
+      async function copy(field, status) {
+        field.select();
+        try {
+          await navigator.clipboard.writeText(field.value);
+          say(status, "Copied.", "ok");
+        } catch {
+          say(status, "Selected. Press Ctrl+C or ⌘C to copy.");
+        }
+      }
+      // Disable the button while the action runs, so one click is one request.
+      async function busy(button, status, action) {
+        button.disabled = true;
+        try {
+          await action();
+        } catch (e) {
+          say(status, e.message || String(e), "err");
+        } finally {
+          button.disabled = false;
+        }
+      }
+
+      // The only network call on the page. Relative paths plus the CSP keep
+      // every request on this server; refusing redirects keeps X-Cashu and
+      // Authorization from being replayed to another location.
+      async function api(method, path, headers = {}, body) {
+        try {
+          const res = await fetch(path, {
+            method,
+            headers,
+            body,
+            cache: "no-store",
+            credentials: "omit",
+            redirect: "error",
+            referrerPolicy: "no-referrer",
+          });
+          const text = method === "HEAD" ? "" : await res.text();
+          return { res, text, reason: res.headers.get("X-Reason") || text.trim().slice(0, 500) || res.statusText };
+        } catch (error) {
+          return { error };
+        }
+      }
+
+      function unb64(s) {
+        s = s.replace(/-/g, "+").replace(/_/g, "/").replace(/=+$/, "");
+        while (s.length % 4) s += "=";
+        return Uint8Array.from(atob(s), (c) => c.charCodeAt(0));
+      }
+
+      // Minimal CBOR (RFC 8949) reader for cashuB tokens and creqA requests:
+      // definite lengths, ints, strings, arrays, maps, bools, null.
+      function cbor(bytes) {
+        let i = 0;
+        const need = (n) => {
+          if (i + n > bytes.length) throw new Error("truncated data");
+        };
+        const uint = (n) => {
+          need(n);
+          let v = 0;
+          for (let k = 0; k < n; k++) v = v * 256 + bytes[i++];
+          if (v > Number.MAX_SAFE_INTEGER) throw new Error("number too large");
+          return v;
+        };
+        const item = () => {
+          need(1);
+          const major = bytes[i] >> 5;
+          const info = bytes[i++] & 31;
+          if (major === 7) {
+            if (info === 20 || info === 21) return info === 21;
+            if (info === 22 || info === 23) return null;
+            throw new Error("unsupported value");
+          }
+          if (info > 27) throw new Error("unsupported length");
+          const n = info < 24 ? info : uint(1 << (info - 24));
+          if (major >= 2 && major <= 5 && n > bytes.length - i) throw new Error("truncated data");
+          switch (major) {
+            case 0:
+              return n;
+            case 1:
+              return -1 - n;
+            case 2:
+              i += n;
+              return bytes.slice(i - n, i);
+            case 3:
+              i += n;
+              return new TextDecoder("utf-8", { fatal: true }).decode(bytes.subarray(i - n, i));
+            case 4:
+              return Array.from({ length: n }, item);
+            case 5: {
+              const o = Object.create(null);
+              for (let k = 0; k < n; k++) o[item()] = item();
+              return o;
+            }
+            default:
+              return item(); // tagged value: keep the value
+          }
+        };
+        const value = item();
+        if (i !== bytes.length) throw new Error("trailing data");
+        return value;
+      }
+
+      const normMint = (m) => String(m || "").replace(/\/+$/, "");
+
+      function parseToken(raw) {
+        const token = raw.trim().replace(/^cashu:/i, "");
+        let unit;
+        let entries;
+        if (token.startsWith("cashuB")) {
+          const t = cbor(unb64(token.slice(6)));
+          unit = t.u;
+          entries = [{ mint: t.m, amounts: (t.t || []).flatMap((k) => k.p || []).map((p) => p.a) }];
+        } else if (token.startsWith("cashuA")) {
+          const t = JSON.parse(new TextDecoder().decode(unb64(token.slice(6))));
+          unit = t.unit;
+          entries = (t.token || []).map((e) => ({ mint: e.mint, amounts: (e.proofs || []).map((p) => p.amount) }));
+        } else {
+          throw new Error("not a Cashu token: expected cashuB… or cashuA…");
+        }
+        const amounts = entries.flatMap((e) => e.amounts);
+        if (!amounts.length || !amounts.every((a) => Number.isSafeInteger(a) && a > 0)) {
+          throw new Error("token holds no valid proofs");
+        }
+        return {
+          token,
+          unit: unit || "sat",
+          mints: [...new Set(entries.map((e) => normMint(e.mint)))],
+          amount: amounts.reduce((a, b) => a + b, 0),
+        };
+      }
+
+      // Price, unit and mints from a 402: the NUT-18 creqA request, else X-Reason.
+      function readQuote(r) {
+        const request = r.res.headers.get("X-Cashu") || "";
+        const reason = r.res.headers.get("X-Reason") || "";
+        const q = { request, reason, amount: null, unit: null, mints: [] };
+        try {
+          if (request.startsWith("creqA")) {
+            const p = cbor(unb64(request.slice(5)));
+            if (Number.isSafeInteger(p.a)) q.amount = p.a;
+            if (typeof p.u === "string") q.unit = p.u;
+            if (Array.isArray(p.m)) q.mints = p.m.map(normMint);
+          }
+        } catch {
+          // Fall back to X-Reason below; the raw request is still shown.
+        }
+        const m = /Payment required:\s*(\d+)\s+([^\s(]+)/i.exec(reason);
+        if (m && q.amount == null) q.amount = Number(m[1]);
+        if (m && q.unit == null) q.unit = m[2];
+        return q;
+      }
+
+      // Fail closed: a token is only sent when it provably covers the price.
+      function judge(raw, q) {
+        if (!raw.trim()) return { error: "" };
+        let t;
+        try {
+          t = parseToken(raw);
+        } catch (e) {
+          return { error: `This token cannot be read: ${e.message}.` };
+        }
+        if (q.amount == null) return { error: "The price in the server's answer cannot be read, so nothing was sent." };
+        if (q.unit && t.unit !== q.unit) return { error: `The token is in ${t.unit}, but the price is in ${q.unit}.` };
+        if (t.mints.length !== 1) return { error: "The token mixes several mints. Use a token from one accepted mint." };
+        if (q.mints.length && !q.mints.includes(t.mints[0])) {
+          return { error: `This server does not accept tokens from ${t.mints[0]}. It accepts ${q.mints.join(", ")}.` };
+        }
+        if (t.amount < q.amount) return { error: `The token is worth ${t.amount} ${t.unit}, but the price is ${q.amount} ${t.unit}.` };
+        return { t, over: t.amount - q.amount };
+      }
+
+      // Minimal QR encoder (byte mode, error correction M, versions 1-40) for
+      // the payment request, so the page needs no external library.
+      const qrSvg = (() => {
+        const ECC = [-1, 10, 16, 26, 18, 24, 16, 18, 22, 22, 26, 30, 22, 22, 24, 24, 28, 28, 26, 26, 26, 26, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28, 28];
+        const BLOCKS = [-1, 1, 1, 1, 2, 2, 4, 4, 4, 5, 5, 5, 8, 9, 9, 10, 10, 11, 13, 14, 16, 17, 17, 18, 20, 21, 23, 25, 26, 28, 29, 31, 33, 35, 37, 38, 40, 43, 45, 47, 49];
+        const rawModules = (v) => {
+          let r = (16 * v + 128) * v + 64;
+          if (v >= 2) {
+            const n = Math.floor(v / 7) + 2;
+            r -= (25 * n - 10) * n - 55;
+            if (v >= 7) r -= 36;
+          }
+          return r;
+        };
+        const dataCodewords = (v) => Math.floor(rawModules(v) / 8) - ECC[v] * BLOCKS[v];
+        const gfMul = (x, y) => {
+          let z = 0;
+          for (let i = 7; i >= 0; i--) {
+            z = (z << 1) ^ ((z >>> 7) * 0x11d);
+            z ^= ((y >>> i) & 1) * x;
+          }
+          return z;
+        };
+        const rsDivisor = (degree) => {
+          const r = new Array(degree).fill(0);
+          r[degree - 1] = 1;
+          let root = 1;
+          for (let i = 0; i < degree; i++) {
+            for (let j = 0; j < degree; j++) {
+              r[j] = gfMul(r[j], root);
+              if (j + 1 < degree) r[j] ^= r[j + 1];
+            }
+            root = gfMul(root, 2);
+          }
+          return r;
+        };
+        const rsRemainder = (data, divisor) => {
+          const r = divisor.map(() => 0);
+          for (const b of data) {
+            const factor = b ^ r.shift();
+            r.push(0);
+            divisor.forEach((c, i) => (r[i] ^= gfMul(c, factor)));
+          }
+          return r;
+        };
+        const bit = (x, i) => ((x >>> i) & 1) !== 0;
+        const MASKS = [
+          (x, y) => (x + y) % 2 === 0,
+          (x, y) => y % 2 === 0,
+          (x, y) => x % 3 === 0,
+          (x, y) => (x + y) % 3 === 0,
+          (x, y) => (Math.floor(x / 3) + Math.floor(y / 2)) % 2 === 0,
+          (x, y) => ((x * y) % 2) + ((x * y) % 3) === 0,
+          (x, y) => (((x * y) % 2) + ((x * y) % 3)) % 2 === 0,
+          (x, y) => (((x + y) % 2) + ((x * y) % 3)) % 2 === 0,
+        ];
+
+        function codewords(bytes) {
+          let ver = 1;
+          for (; ; ver++) {
+            if (ver > 40) throw new Error("too long for a QR code");
+            if (4 + (ver < 10 ? 8 : 16) + bytes.length * 8 <= dataCodewords(ver) * 8) break;
+          }
+          const bits = [];
+          const push = (value, len) => {
+            for (let i = len - 1; i >= 0; i--) bits.push((value >>> i) & 1);
+          };
+          push(4, 4);
+          push(bytes.length, ver < 10 ? 8 : 16);
+          for (const b of bytes) push(b, 8);
+          const capacity = dataCodewords(ver) * 8;
+          push(0, Math.min(4, capacity - bits.length));
+          push(0, (8 - (bits.length % 8)) % 8);
+          for (let pad = 0xec; bits.length < capacity; pad ^= 0xec ^ 0x11) push(pad, 8);
+          const data = [];
+          for (let i = 0; i < bits.length; i += 8) data.push(bits.slice(i, i + 8).reduce((v, b) => (v << 1) | b, 0));
+
+          const numBlocks = BLOCKS[ver];
+          const eccLen = ECC[ver];
+          const raw = Math.floor(rawModules(ver) / 8);
+          const numShort = numBlocks - (raw % numBlocks);
+          const shortLen = Math.floor(raw / numBlocks);
+          const divisor = rsDivisor(eccLen);
+          const blocks = [];
+          for (let i = 0, k = 0; i < numBlocks; i++) {
+            const block = data.slice(k, k + shortLen - eccLen + (i < numShort ? 0 : 1));
+            k += block.length;
+            const ecc = rsRemainder(block, divisor);
+            if (i < numShort) block.push(0);
+            blocks.push(block.concat(ecc));
+          }
+          const out = [];
+          for (let i = 0; i < blocks[0].length; i++) {
+            blocks.forEach((b, j) => {
+              if (i !== shortLen - eccLen || j >= numShort) out.push(b[i]);
+            });
+          }
+          return { ver, out };
+        }
+
+        function matrix(text) {
+          const { ver, out } = codewords(new TextEncoder().encode(text));
+          const size = ver * 4 + 17;
+          const m = Array.from({ length: size }, () => new Array(size).fill(false));
+          const fn = Array.from({ length: size }, () => new Array(size).fill(false));
+          const set = (x, y, dark) => {
+            m[y][x] = dark;
+            fn[y][x] = true;
+          };
+          for (let i = 0; i < size; i++) {
+            set(6, i, i % 2 === 0);
+            set(i, 6, i % 2 === 0);
+          }
+          for (const [cx, cy] of [[3, 3], [size - 4, 3], [3, size - 4]]) {
+            for (let dy = -4; dy <= 4; dy++) {
+              for (let dx = -4; dx <= 4; dx++) {
+                const d = Math.max(Math.abs(dx), Math.abs(dy));
+                const x = cx + dx;
+                const y = cy + dy;
+                if (x >= 0 && x < size && y >= 0 && y < size) set(x, y, d !== 2 && d !== 4);
+              }
+            }
+          }
+          if (ver > 1) {
+            const num = Math.floor(ver / 7) + 2;
+            const step = Math.floor((ver * 8 + num * 3 + 5) / (num * 4 - 4)) * 2;
+            const pos = [6];
+            for (let p = size - 7; pos.length < num; p -= step) pos.splice(1, 0, p);
+            for (let i = 0; i < num; i++) {
+              for (let j = 0; j < num; j++) {
+                if ((i === 0 && j === 0) || (i === 0 && j === num - 1) || (i === num - 1 && j === 0)) continue;
+                for (let dy = -2; dy <= 2; dy++) {
+                  for (let dx = -2; dx <= 2; dx++) set(pos[i] + dx, pos[j] + dy, Math.max(Math.abs(dx), Math.abs(dy)) !== 1);
+                }
+              }
+            }
+          }
+          const format = (mask) => {
+            const data = mask; // error correction level M encodes as 00
+            let rem = data;
+            for (let i = 0; i < 10; i++) rem = (rem << 1) ^ ((rem >>> 9) * 0x537);
+            const bits = ((data << 10) | rem) ^ 0x5412;
+            for (let i = 0; i <= 5; i++) set(8, i, bit(bits, i));
+            set(8, 7, bit(bits, 6));
+            set(8, 8, bit(bits, 7));
+            set(7, 8, bit(bits, 8));
+            for (let i = 9; i < 15; i++) set(14 - i, 8, bit(bits, i));
+            for (let i = 0; i < 8; i++) set(size - 1 - i, 8, bit(bits, i));
+            for (let i = 8; i < 15; i++) set(8, size - 15 + i, bit(bits, i));
+            set(8, size - 8, true);
+          };
+          format(0);
+          if (ver >= 7) {
+            let rem = ver;
+            for (let i = 0; i < 12; i++) rem = (rem << 1) ^ ((rem >>> 11) * 0x1f25);
+            const bits = (ver << 12) | rem;
+            for (let i = 0; i < 18; i++) {
+              const a = size - 11 + (i % 3);
+              const b = Math.floor(i / 3);
+              set(a, b, bit(bits, i));
+              set(b, a, bit(bits, i));
+            }
+          }
+          let n = 0;
+          for (let right = size - 1; right >= 1; right -= 2) {
+            if (right === 6) right = 5;
+            for (let vert = 0; vert < size; vert++) {
+              for (let j = 0; j < 2; j++) {
+                const x = right - j;
+                const y = ((right + 1) & 2) === 0 ? size - 1 - vert : vert;
+                if (!fn[y][x] && n < out.length * 8) {
+                  m[y][x] = bit(out[n >>> 3], 7 - (n & 7));
+                  n++;
+                }
+              }
+            }
+          }
+
+          // Pick the mask with the lowest penalty (runs, 2x2 blocks, finder-like patterns, balance).
+          const penalty = () => {
+            let score = 0;
+            let dark = 0;
+            const line = (get) => {
+              let run = 1;
+              let seq = "";
+              for (let i = 0; i < size; i++) {
+                const v = get(i);
+                seq += v ? "1" : "0";
+                if (i > 0 && v === get(i - 1)) run++;
+                else {
+                  if (run >= 5) score += run - 2;
+                  run = 1;
+                }
+              }
+              if (run >= 5) score += run - 2;
+              const padded = `0000${seq}0000`;
+              for (const p of ["10111010000", "00001011101"]) {
+                for (let i = padded.indexOf(p); i !== -1; i = padded.indexOf(p, i + 1)) score += 40;
+              }
+            };
+            for (let y = 0; y < size; y++) {
+              line((x) => m[y][x]);
+              line((x) => m[x][y]);
+              for (let x = 0; x < size; x++) {
+                if (m[y][x]) dark++;
+                if (x < size - 1 && y < size - 1 && m[y][x] === m[y][x + 1] && m[y][x] === m[y + 1][x] && m[y][x] === m[y + 1][x + 1]) score += 3;
+              }
+            }
+            const total = size * size;
+            return score + (Math.ceil(Math.abs(dark * 20 - total * 10) / total) - 1) * 10;
+          };
+          const applyMask = (mask) => {
+            for (let y = 0; y < size; y++) {
+              for (let x = 0; x < size; x++) if (!fn[y][x] && MASKS[mask](x, y)) m[y][x] = !m[y][x];
+            }
+          };
+          let best = 0;
+          let bestScore = Infinity;
+          for (let mask = 0; mask < 8; mask++) {
+            applyMask(mask);
+            format(mask);
+            const s = penalty();
+            if (s < bestScore) {
+              best = mask;
+              bestScore = s;
+            }
+            applyMask(mask);
+          }
+          applyMask(best);
+          format(best);
+          return m;
+        }
+
+        return (text) => {
+          const m = matrix(text);
+          const quiet = 4;
+          const dim = m.length + quiet * 2;
+          const ns = "http://www.w3.org/2000/svg";
+          const svg = document.createElementNS(ns, "svg");
+          svg.setAttribute("viewBox", `0 0 ${dim} ${dim}`);
+          svg.setAttribute("shape-rendering", "crispEdges");
+          svg.setAttribute("aria-hidden", "true");
+          const bg = document.createElementNS(ns, "rect");
+          bg.setAttribute("width", dim);
+          bg.setAttribute("height", dim);
+          bg.setAttribute("fill", "#fff");
+          let d = "";
+          m.forEach((row, y) => row.forEach((dark, x) => {
+            if (dark) d += `M${x + quiet} ${y + quiet}h1v1h-1z`;
+          }));
+          const path = document.createElementNS(ns, "path");
+          path.setAttribute("d", d);
+          path.setAttribute("fill", "#000");
+          svg.append(bg, path);
+          return svg;
+        };
+      })();
+
+      function payBox(root) {
+        const el = (r) => root.querySelector(`[data-r="${r}"]`);
+        let quote = null;
+        const refresh = () => {
+          const v = quote && judge(el("token").value, quote);
+          el("over").hidden = !(v && v.over > 0);
+          if (!v || v.error === "") say(el("check"), "");
+          else if (v.error) say(el("check"), v.error, "err");
+          else if (v.over > 0) {
+            el("overamt").textContent = `${v.over} ${v.t.unit}`;
+            say(el("check"), `The token is worth ${v.t.amount} ${v.t.unit}, ${v.over} more than the price. You get no change.`, "warn");
+          } else say(el("check"), `The token is worth exactly ${v.t.amount} ${v.t.unit}.`, "ok");
+          return v;
+        };
+        el("token").addEventListener("input", () => {
+          el("ack").checked = false;
+          refresh();
+        });
+        el("copyreq").addEventListener("click", () => copy(el("req"), el("check")));
+        return {
+          show(q) {
+            quote = q;
+            el("ack").checked = false;
+            root.hidden = !q;
+            if (q) {
+              el("price").textContent = q.amount == null ? "Not readable, see the payment request" : `${q.amount} ${q.unit || ""}`;
+              el("mints").textContent = q.mints.join(", ") || "See the payment request";
+              el("req").value = q.request;
+              el("qr").replaceChildren();
+              el("qr").hidden = true;
+              if (q.request) {
+                try {
+                  el("qr").append(qrSvg(q.request));
+                  el("qr").hidden = false;
+                } catch {
+                  // Too long for a QR code: the request text stays copyable above.
+                }
+              }
+            }
+            refresh();
+          },
+          // The token to send, or an error saying why it must not be sent.
+          take() {
+            const v = refresh();
+            if (!v || v.error != null) throw new Error((v && v.error) || "Paste a Cashu token first.");
+            if (v.over > 0 && !el("ack").checked) throw new Error("Confirm that you get no change, or paste a token for the exact price.");
+            return v.t.token;
+          },
+          clear() {
+            el("token").value = "";
+            el("ack").checked = false;
+            refresh();
+          },
+        };
+      }
+
+      const notConfirmed = (detail) =>
+        `Not confirmed: ${detail}\n` +
+        "Your token is still in the field above. Check it in your wallet. If it is unspent, nothing was charged. " +
+        "If it is spent, try again here with the same token. Never use a new one, so you do not pay twice.";
+
+      /** Accept a link to the file or its ID. */
+      const hashIn = (value) => (/(?<![0-9a-f])[0-9a-f]{64}(?![0-9a-f])/i.exec(value) || [""])[0].toLowerCase();
+      const sunsetSeconds = (res) => {
+        const t = Date.parse(res.headers.get("Sunset") || "");
+        return Number.isNaN(t) ? null : Math.floor(t / 1000);
+      };
+
+      let offer = null;
+      const pay = payBox($("pay"));
+      const reset = () => {
+        offer = null;
+        pay.show(null);
+        $("send").hidden = true;
+      };
+      $("file").addEventListener("input", reset);
+      $("days").addEventListener("change", reset);
+
+      async function getPrice() {
+        const st = $("status");
+        reset();
+        $("result").hidden = true;
+        const hash = hashIn($("file").value);
+        if (!hash) throw new Error("Paste the link to the file. It contains an ID of 64 letters and digits.");
+        const days = $("days").value;
+        const until = now() + Number(days) * 86400;
+        say(st, "Looking for the file…");
+        const current = await api("HEAD", `/${hash}`);
+        if (current.res && current.res.status === 404) throw new Error("This file is not stored on this server.");
+        const sunset = current.res && current.res.ok ? sunsetSeconds(current.res) : null;
+        const before = sunset
+          ? `The file is currently kept until ${when(sunset)}.\n`
+          : "This file has no end date right now. If you pay, it gets one: it is deleted when the paid time is over.\n";
+        const r = await api("HEAD", `/retain/${hash}`, { "X-Expiration": String(until) });
+        if (!r.res) throw new Error("The server did not answer. Try again.");
+        // The input may have changed while the server was answering.
+        if (hashIn($("file").value) !== hash || $("days").value !== days) return say(st, "");
+        if (r.res.status === 402) {
+          offer = { hash, until };
+          pay.show(readQuote(r));
+          $("send").hidden = false;
+          say(st, `${before}After payment it is kept until ${when(until)}.`);
+        } else if (r.res.ok) {
+          say(st, `${before}Nothing to pay. It is already paid until ${when(until)} or longer.`, "ok");
+        } else {
+          throw new Error(`The server refused: ${r.reason}`);
+        }
+      }
+
+      async function send() {
+        const st = $("send-status");
+        if (!offer) throw new Error("Get the price first.");
+        const { hash, until } = offer;
+        const token = pay.take();
+        // Editing the form now would lose the terms this token pays for.
+        const fields = [$("file"), $("days"), $("price")];
+        fields.forEach((f) => (f.disabled = true));
+        try {
+          say(st, "Paying. Keep this page open…");
+          let r = await api("PUT", `/retain/${hash}`, { "X-Cashu": token, "X-Expiration": String(until) });
+          if (r.res && r.res.status === 409 && /already belongs to another purchase/.test(r.reason)) {
+            // The server knows this token from an earlier try with another end date. Without
+            // a date it resumes that purchase; it never starts a second one for a known token.
+            r = await api("PUT", `/retain/${hash}`, { "X-Cashu": token });
+          }
+          if (!r.res) return say(st, notConfirmed("the connection broke before the server answered."), "err");
+          if (!r.res.ok) {
+            if (r.res.status === 402) pay.show(readQuote(r));
+            return say(st, notConfirmed(`${r.reason} (${r.res.status})`), "err");
+          }
+          let d = {};
+          try {
+            d = JSON.parse(r.text);
+          } catch {
+            // Fall back to the Sunset header.
+          }
+          const paid = Number.isSafeInteger(d.paid_until) ? d.paid_until : sunsetSeconds(r.res);
+          pay.clear();
+          reset();
+          say(st, "");
+          say($("status"), "Paid.", "ok");
+          rows($("result"), [["Kept until", paid ? when(paid) : "Not reported by the server"], ["File ID", hash]]);
+        } finally {
+          fields.forEach((f) => (f.disabled = false));
+        }
+      }
+
+      $("form").addEventListener("submit", (e) => {
+        e.preventDefault();
+        busy($("price"), $("status"), getPrice);
+      });
+      $("send-button").addEventListener("click", () => busy($("send-button"), $("send-status"), send));
+      $("file").value = hashIn(location.hash);
+    </script>
+  </body>
+</html>

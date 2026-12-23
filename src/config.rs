@@ -120,10 +120,13 @@ pub struct Config {
     #[arg(long, value_name = "FILE")]
     pub config: Option<PathBuf>,
 
+    /// Enable the /admin web UI, admin REST API, and managed config.json (false = headless CLI/env mode)
+    #[arg(long, value_name = "BOOL", default_value_t = true, num_args = 0..=1, default_missing_value = "true", action = ArgAction::Set, value_parser = BoolishValueParser::new())]
+    pub admin_enabled: bool,
     /// Deployment-owned administrator Nostr public keys
     #[arg(long, value_name = "NPUB", value_delimiter = ',', value_parser = parse_npub)]
     pub admin_npubs: Vec<PublicKey>,
-    /// Optional managed settings JSON file
+    /// Managed settings JSON file (defaults to <storage-path>/config.json in standalone mode; set to 'none' to disable)
     #[arg(long, value_name = "FILE")]
     pub managed_config: Option<PathBuf>,
 
@@ -135,7 +138,7 @@ pub struct Config {
     /// defaults to http://127.0.0.1:3000 (https:// with --tls-enabled), independent of --bind-addr
     #[arg(long, value_name = "URL")]
     pub public_url: Option<String>,
-    /// Exact origins allowed to read /config, /metrics, /_wot and /_upstream cross-origin; * is not a wildcard
+    /// Exact origins allowed to read /metrics, /_wot and /_upstream cross-origin; * is not a wildcard
     #[arg(long, value_name = "ORIGIN", value_delimiter = ',', value_parser = trimmed::<String>)]
     pub cors_origins: Vec<String>,
     /// Terminate TLS in Almond itself (leave off behind a TLS proxy)
@@ -718,8 +721,9 @@ impl Config {
              # Format: ALMOND_NAME=value  # source (cli, environment, config file, managed, default)\n",
         );
         out.push_str(&row!(self, config));
+        out.push_str(&row!(self, admin_enabled));
         out.push_str(&row!(self, admin_npubs));
-        out.push_str(&row!(self, managed_config));
+        out.push_str(&row!(self, managed_config => crate::admin::effective_managed_path(self)));
         out.push_str(&row!(self, bind_addr));
         out.push_str(&row!(self, public_url => self.public_url()));
         out.push_str(&row!(self, cors_origins));

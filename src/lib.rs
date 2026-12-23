@@ -33,8 +33,6 @@
 
 pub mod admin;
 pub mod config;
-#[cfg(test)]
-mod config_editor_tests;
 pub mod constants;
 pub mod error;
 pub mod handlers;
@@ -190,21 +188,122 @@ async fn options_upload() -> &'static str {
     "Method not allowed"
 }
 
-async fn serve_index(
-    State(state): State<AppState>,
-) -> Result<axum::response::Response<axum::body::Body>, StatusCode> {
-    use axum::{http::header, response::Response};
+fn page(
+    html: String,
+    csp: &'static str,
+) -> (
+    [(axum::http::HeaderName, &'static str); 3],
+    axum::response::Html<String>,
+) {
+    (
+        [
+            (axum::http::header::CONTENT_SECURITY_POLICY, csp),
+            (axum::http::header::REFERRER_POLICY, "no-referrer"),
+            // The pages describe settings that can change at any time.
+            (axum::http::header::CACHE_CONTROL, "no-cache"),
+        ],
+        axum::response::Html(html.replace("{{css}}", include_str!("pages.css"))),
+    )
+}
 
-    // Check if homepage feature is enabled
+/// Homepage: what this server is, and the rules that matter to a visitor.
+async fn serve_index(State(state): State<AppState>) -> Result<impl IntoResponse, StatusCode> {
+    use models::FeatureMode;
+
     if !state.feature_homepage_enabled {
         return Err(StatusCode::NOT_FOUND);
     }
 
-    Response::builder()
-        .status(StatusCode::OK)
-        .header(header::CONTENT_TYPE, "text/html; charset=utf-8")
-        .body(axum::body::Body::from(include_str!("index.html")))
-        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)
+    let who = match state.feature_upload_enabled {
+        FeatureMode::Off => "Nobody. This server only delivers files.",
+        FeatureMode::Public if state.allowed_pubkeys.is_empty() => "Anyone with a Nostr account.",
+        FeatureMode::Public => "Only people chosen by the operator.",
+        FeatureMode::Wot => "People chosen by the operator, and their Nostr network.",
+        FeatureMode::Dvm => "People and automated services chosen by the operator.",
+    };
+    let how = if state.feature_upload_enabled == FeatureMode::Off {
+        ""
+    } else {
+        " To upload, add the address of this server as a Blossom media server in your app."
+    };
+    let age = match state.max_file_age_secs {
+        // Paid files leave when their paid time is over, whatever the age limit.
+        _ if state.feature_paid_upload => {
+            "As long as they are paid for, 30 days by default.".to_owned()
+        }
+        0 => "No fixed end date. The operator may remove files at any time.".to_owned(),
+        secs => format!("Up to {}.", readable_age(secs)),
+    };
+    let price =
+        if state.feature_paid_upload {
+            format!(
+            "\n        <div><dt>Price</dt><dd>{} {} per MB for every 30 days, paid with Cashu. \
+             <a href=\"/renew\">Keep a file longer</a></dd></div>",
+            state.cashu_price_per_mb,
+            if state.cashu_price_per_mb == 1 { "sat" } else { "sats" }
+        )
+        } else {
+            String::new()
+        };
+    let admin = if state.admin_enabled {
+        "<a href=\"/admin/\">Administration</a>"
+    } else {
+        ""
+    };
+    // Every inserted value is built here from numbers and fixed text.
+    let html = include_str!("index.html")
+        .replace("{{how}}", how)
+        .replace("{{who}}", who)
+        .replace("{{size}}", &readable_size(state.max_blob_size_bytes))
+        .replace("{{age}}", &age)
+        .replace("{{price}}", &price)
+        .replace("{{admin}}", admin);
+    Ok(page(
+        html,
+        "default-src 'none'; style-src 'unsafe-inline'; form-action 'none'; base-uri 'none'; frame-ancestors 'none'",
+    ))
+}
+
+/// Paid extension of a stored blob, for visitors without an account.
+/// Exists only while uploads are paid; `/retain` refuses otherwise.
+async fn serve_renew(State(state): State<AppState>) -> Result<impl IntoResponse, StatusCode> {
+    if !(state.feature_homepage_enabled && state.feature_paid_upload) {
+        return Err(StatusCode::NOT_FOUND);
+    }
+    // Requests stay on this server, so a pasted token cannot leak elsewhere.
+    Ok(page(
+        include_str!("renew.html").to_owned(),
+        "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; form-action 'none'; base-uri 'none'; frame-ancestors 'none'",
+    ))
+}
+
+/// Largest unit first, rounded down to one decimal: "1.5 GB".
+fn readable_size(bytes: u64) -> String {
+    let (unit, factor) = [
+        ("TB", 1 << 40),
+        ("GB", 1 << 30),
+        ("MB", 1 << 20),
+        ("KB", 1 << 10),
+    ]
+    .into_iter()
+    .find(|(_, factor)| bytes >= *factor)
+    .unwrap_or(("bytes", 1));
+    match bytes % factor * 10 / factor {
+        0 => format!("{} {unit}", bytes / factor),
+        tenth => format!("{}.{tenth} {unit}", bytes / factor),
+    }
+}
+
+/// Largest unit that divides the age evenly: "30 days", "90 minutes".
+fn readable_age(secs: u64) -> String {
+    let (unit, factor) = [("day", 86_400), ("hour", 3_600), ("minute", 60)]
+        .into_iter()
+        .find(|(_, factor)| secs.is_multiple_of(*factor))
+        .unwrap_or(("second", 1));
+    match secs / factor {
+        1 => format!("1 {unit}"),
+        n => format!("{n} {unit}s"),
+    }
 }
 
 async fn serve_favicon(State(state): State<AppState>) -> Result<impl IntoResponse, StatusCode> {
@@ -218,49 +317,11 @@ async fn serve_favicon(State(state): State<AppState>) -> Result<impl IntoRespons
     ))
 }
 
-async fn serve_filter_test() -> Result<axum::response::Response<axum::body::Body>, StatusCode> {
-    serve_html(include_str!("filter-test.html"))
-}
-
-async fn serve_inventory_test() -> Result<axum::response::Response<axum::body::Body>, StatusCode> {
-    serve_html(include_str!("inventory-test.html"))
-}
-
-fn serve_html(
-    html: &'static str,
-) -> Result<axum::response::Response<axum::body::Body>, StatusCode> {
-    axum::response::Response::builder()
-        .status(StatusCode::OK)
-        .header(axum::http::header::CONTENT_TYPE, "text/html; charset=utf-8")
-        .body(axum::body::Body::from(html))
-        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)
-}
-
-async fn serve_config_editor(
-    State(state): State<AppState>,
-) -> Result<axum::response::Response<axum::body::Body>, StatusCode> {
-    use axum::{http::header, response::Response};
-
-    // Shares the homepage flag rather than introducing a dedicated one: this
-    // is a static, self-contained page with no server-side state of its own,
-    // so whoever turns off the homepage has already opted out of Almond
-    // serving browser-facing pages at all.
-    if !state.feature_homepage_enabled {
-        return Err(StatusCode::NOT_FOUND);
-    }
-
-    Response::builder()
-        .status(StatusCode::OK)
-        .header(header::CONTENT_TYPE, "text/html; charset=utf-8")
-        .body(axum::body::Body::from(include_str!("config-editor.html")))
-        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)
-}
-
 async fn serve_admin() -> impl IntoResponse {
     (
         [
             (axum::http::header::CONTENT_TYPE, "text/html; charset=utf-8"),
-            (axum::http::header::CONTENT_SECURITY_POLICY, "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self' wss: ws:; img-src 'self' blob:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'"),
+            (axum::http::header::CONTENT_SECURITY_POLICY, "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self' wss: ws:; img-src 'self' blob:; media-src 'self' blob:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'"),
             (axum::http::header::CACHE_CONTROL, "no-store"),
         ],
         include_str!("admin/index.html"),
@@ -313,65 +374,78 @@ pub fn create_app(state: AppState) -> Router {
         "/retain/{sha256}",
         put(handlers::retain::retain).head(handlers::retain::retain),
     );
-    let admin_routes = Router::new()
-        .route("/admin/api/me", get(admin::me))
-        .route(
-            "/admin/api/settings",
-            get(admin::settings).patch(admin::update_settings),
-        )
-        .route(
-            "/admin/api/collaborators",
-            get(admin::collaborators).patch(admin::update_collaborators),
-        )
-        .route("/admin/api/status", get(handlers::admin_moderation::status))
-        .route("/admin/api/blobs", get(handlers::admin_moderation::blobs))
-        .route(
-            "/admin/api/blobs/{hash}",
-            get(handlers::admin_moderation::blob),
-        )
-        .route(
-            "/admin/api/blobs/{hash}/preview",
-            get(handlers::admin_moderation::preview),
-        )
-        .route(
-            "/admin/api/reports",
-            get(handlers::admin_moderation::reports),
-        )
-        .route(
-            "/admin/api/activity",
-            get(handlers::admin_moderation::activity),
-        )
-        .route(
-            "/admin/api/activity/{id}/reconcile",
-            axum::routing::post(handlers::admin_moderation::reconcile_activity),
-        )
-        .route("/admin/api/blocks", get(handlers::admin_moderation::blocks))
-        .route(
-            "/admin/api/actions",
-            axum::routing::post(handlers::admin_moderation::actions),
-        );
-    #[cfg(feature = "cashu")]
-    let admin_routes = admin_routes
-        .route("/admin/wallet", get(handlers::admin_wallet::balance))
-        .route(
-            "/admin/withdraw",
-            axum::routing::post(handlers::admin_wallet::withdraw),
-        )
-        .route("/admin/withdraw/{id}", get(handlers::admin_wallet::status))
-        .route(
-            "/admin/withdraw/{id}/reclaim",
-            axum::routing::post(handlers::admin_wallet::reclaim),
-        );
-    let routes = routes
-        .merge(admin_routes.layer(from_fn_with_state(state.clone(), admin::admin_auth)))
-        .route("/admin/api/challenge", get(admin::challenge))
-        .route("/admin/", get(serve_admin))
-        .route("/admin/style.css", get(serve_admin_css))
-        .route("/admin/app.js", get(serve_admin_js));
+    let routes = if state.admin_enabled {
+        let admin_routes = Router::new()
+            .route("/admin/api/me", get(admin::me))
+            .route(
+                "/admin/api/settings",
+                get(admin::settings).patch(admin::update_settings),
+            )
+            .route(
+                "/admin/api/collaborators",
+                get(admin::collaborators).patch(admin::update_collaborators),
+            )
+            .route("/admin/api/status", get(handlers::admin_moderation::status))
+            .route("/admin/api/blobs", get(handlers::admin_moderation::blobs))
+            .route(
+                "/admin/api/blobs/{hash}",
+                get(handlers::admin_moderation::blob),
+            )
+            .route(
+                "/admin/api/blobs/{hash}/preview",
+                get(handlers::admin_moderation::preview),
+            )
+            .route(
+                "/admin/api/reports",
+                get(handlers::admin_moderation::reports),
+            )
+            .route(
+                "/admin/api/activity",
+                get(handlers::admin_moderation::activity),
+            )
+            .route(
+                "/admin/api/activity/{id}/reconcile",
+                axum::routing::post(handlers::admin_moderation::reconcile_activity),
+            )
+            .route("/admin/api/blocks", get(handlers::admin_moderation::blocks))
+            .route(
+                "/admin/api/actions",
+                axum::routing::post(handlers::admin_moderation::actions),
+            );
+        #[cfg(feature = "cashu")]
+        let admin_routes = admin_routes
+            .route("/admin/wallet", get(handlers::admin_wallet::balance))
+            .route(
+                "/admin/withdraw",
+                axum::routing::post(handlers::admin_wallet::withdraw),
+            )
+            .route("/admin/withdraw/{id}", get(handlers::admin_wallet::status))
+            .route(
+                "/admin/withdraw/{id}/reclaim",
+                axum::routing::post(handlers::admin_wallet::reclaim),
+            );
+        routes
+            .merge(admin_routes.layer(from_fn_with_state(state.clone(), admin::admin_auth)))
+            .route("/admin/api/challenge", get(admin::challenge))
+            .route("/admin/api/setup", get(admin::setup_status))
+            .route(
+                "/admin/api/setup/claim",
+                axum::routing::post(admin::claim_setup),
+            )
+            .route(
+                "/admin",
+                get(|| async { axum::response::Redirect::permanent("/admin/") }),
+            )
+            .route("/admin/", get(serve_admin))
+            .route("/admin/style.css", get(serve_admin_css))
+            .route("/admin/app.js", get(serve_admin_js))
+    } else {
+        routes
+    };
     with_common_layers(routes, state)
 }
 
-/// Almond's homepage, favicon, config editor, filter and diagnostics endpoints.
+/// Almond's homepage, favicon, renewal page, filter and diagnostics endpoints.
 /// The standalone binary merges these onto [`create_app`].
 pub fn standalone_extras(state: AppState) -> Router {
     let routes = Router::new()
@@ -384,9 +458,7 @@ pub fn standalone_extras(state: AppState) -> Router {
         .route("/", get(serve_index))
         .route("/index.html", get(serve_index))
         .route("/favicon.ico", get(serve_favicon))
-        .route("/filter-test.html", get(serve_filter_test))
-        .route("/inventory-test.html", get(serve_inventory_test))
-        .route("/config", get(serve_config_editor));
+        .route("/renew", get(serve_renew));
     with_common_layers(routes, state)
 }
 
@@ -453,6 +525,7 @@ pub async fn build_state(
     cfg.check()?;
     let needs_relays = cfg.upload_access.requires_wot()
         || cfg.mirror_access.requires_wot()
+        || cfg.report_access.requires_wot()
         || cfg.custom_origin_access.is_enabled()
         || cfg.upload_access.requires_dvm()
         || cfg.mirror_access.requires_dvm();
@@ -625,6 +698,9 @@ pub async fn build_state(
 
     let state = AppState {
         admin: Arc::new(admin::AdminState::new(cfg)?),
+        admin_enabled: cfg.admin_enabled,
+        started_at: std::time::Instant::now(),
+        shutdown: tokio_util::sync::CancellationToken::new(),
         native_s3,
         storage,
         blob_mutation_locks: Arc::new(models::BlobMutationLocks::default()),
@@ -721,6 +797,7 @@ pub fn spawn_background_tasks(state: &AppState) -> JoinSet<()> {
     // Only spawn jobs whose features are enabled.
     if state.feature_upload_enabled.requires_wot()
         || state.feature_mirror_enabled.requires_wot()
+        || state.feature_report_enabled.requires_wot()
         || state.feature_custom_upstream_origin_enabled.requires_wot()
     {
         start_trust_network_refresh_job(&mut tasks, state.clone());

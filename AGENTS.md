@@ -10,7 +10,7 @@ Before opening a PR, run what CI (`.github/workflows/rust.yml`) runs: `cargo fmt
 
 - `src/main.rs`: standalone entry point: config, tracing, allocator, crypto, TLS, signals and listener.
 - `src/lib.rs`: library API (`build_state`, `create_app`, `standalone_extras`, `spawn_background_tasks`) and periodic jobs. Runnable embedding: `examples/embedded.rs`.
-- `src/config.rs`: every setting is one clap argument; its `ALMOND_*` env name is derived from the flag. `.env.example` and `src/config-editor.html` must track it (`src/config_editor_tests.rs` checks the editor).
+- `src/config.rs`: every setting is one clap argument; its `ALMOND_*` env name is derived from the flag. `.env.example` and `SETTINGS` in `src/admin/source.js` must track it (a test in `src/admin.rs` checks the console).
 - `src/handlers/`: Axum request handlers. `src/services/`: business logic (storage, auth, upload/download). `src/models.rs`: shared data structures and `AppState`. `src/trust_network.rs`: web of trust and DVM lists.
 - `src/error.rs`: `AppError` maps directly to HTTP status codes.
 

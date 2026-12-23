@@ -22,16 +22,15 @@ The following is based on source inspection, not a runtime verification of these
 | --- | --- | --- |
 | Blobs | In-memory index, metadata, local/S3 storage, authorized deletion, pubkey-scoped listing | Global admin listing, search, filters, details, previews and bulk actions |
 | Reports | Signed BUD-09 reports, JSON records in `reports/`, automatic quarantine/deletion in applicable modes | Review queue, grouping, explicit review decisions and recovery of interrupted processing |
-| Configuration | CLI/env/dotenv parsing and an offline `.env` editor at `/config` | Source-aware settings view, authenticated writes and managed-file persistence |
+| Configuration | CLI/env/dotenv parsing | Source-aware settings view, authenticated writes and managed-file persistence |
 | Operations | Metrics, WoT and upstream diagnostics, periodic cleanup | Unified health view, explanations and links to relevant settings/actions |
 | Cashu | Bearer-protected balance, withdrawal, withdrawal status and reclaim | Integration with the admin access model and interface |
 | Admin access | Wallet-specific bearer credential | Dedicated NIP-98 authorization and administrator pubkeys |
 
-Relevant implementation locations: `src/config.rs`, `src/lib.rs`, `src/models.rs`, `src/middleware.rs`, `src/handlers/delete.rs`, `src/handlers/report.rs`, `src/handlers/admin_wallet.rs`, `src/services/file_storage.rs` and `src/config-editor.html`.
+Relevant implementation locations: `src/config.rs`, `src/lib.rs`, `src/models.rs`, `src/middleware.rs`, `src/handlers/delete.rs`, `src/handlers/report.rs`, `src/handlers/admin_wallet.rs` and `src/services/file_storage.rs`.
 
 Important constraints:
 
-- `/config` currently edits/imports/exports text in the browser; it does not update the running server.
 - Configuration values are copied into `AppState`, and background jobs clone that state. Generic hot reload does not exist.
 - Current public reports are recorded as non-destructive signals. A report processing status is not the same as a human review decision.
 - Local quarantine retains bytes outside the served tree. The current S3 quarantine path deletes the object instead; restoration is not available there.

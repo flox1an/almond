@@ -237,3 +237,218 @@ async fn interrupted_activity_requires_explicit_reconciliation() {
     drop(app);
     tokio::fs::remove_dir_all(root).await.unwrap();
 }
+
+#[tokio::test]
+async fn headless_mode_disables_all_admin_routes_and_setup() {
+    let root = std::env::temp_dir().join(format!("almond-headless-{}", uuid::Uuid::new_v4()));
+    tokio::fs::create_dir_all(&root).await.unwrap();
+    let mut cfg = almond::Config::defaults();
+    cfg.storage_path = root.join("storage");
+    cfg.admin_enabled = false;
+    let state = almond::build_state(&cfg).await.unwrap();
+    assert!(state.admin.setup_token().await.is_none());
+    assert!(state.admin.managed_path().is_none());
+    let app = almond::create_app(state);
+
+    for path in [
+        "/admin",
+        "/admin/",
+        "/admin/api/challenge",
+        "/admin/api/setup",
+        "/admin/api/me",
+        "/admin/api/settings",
+    ] {
+        let status = request(&app, "GET", path, "", None).await.status();
+        assert_eq!(status, StatusCode::NOT_FOUND, "{path} should be 404");
+    }
+    drop(app);
+    tokio::fs::remove_dir_all(root).await.unwrap();
+}
+
+#[tokio::test]
+async fn first_run_setup_claims_root_admin_via_nostr_and_persists() {
+    let root = std::env::temp_dir().join(format!("almond-setup-{}", uuid::Uuid::new_v4()));
+    tokio::fs::create_dir_all(&root).await.unwrap();
+    let owner = Keys::generate();
+    let stranger = Keys::generate();
+    let mut cfg = almond::Config::defaults();
+    cfg.storage_path = root.join("storage");
+    cfg.managed_config = Some(root.join("storage").join("config.json"));
+    let state = almond::build_state(&cfg).await.unwrap();
+    let token = state
+        .admin
+        .setup_token()
+        .await
+        .expect("setup token generated on first run");
+    let app = almond::create_app(state);
+
+    let setup = json_body(request(&app, "GET", "/admin/api/setup", "", None).await).await;
+    assert_eq!(setup["setup_required"], true);
+
+    let challenge = json_body(request(&app, "GET", "/admin/api/challenge", "", None).await).await
+        ["challenge"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let claim_path = "/admin/api/setup/claim";
+    let claim_url = format!("{BASE}{claim_path}");
+
+    // Wrong token is rejected.
+    let bad_body = json!({"token": "wrong-token"}).to_string();
+    let bad_auth = authorization(&owner, &claim_url, "POST", &bad_body, Some(&challenge));
+    assert_eq!(
+        request(&app, "POST", claim_path, &bad_body, Some(&bad_auth))
+            .await
+            .status(),
+        StatusCode::UNAUTHORIZED
+    );
+
+    // Valid token claims root admin.
+    let body = json!({"token": token}).to_string();
+    let auth = authorization(&owner, &claim_url, "POST", &body, Some(&challenge));
+    let response = request(&app, "POST", claim_path, &body, Some(&auth)).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let claimed = json_body(response).await;
+    assert_eq!(claimed["claimed"], true);
+    assert_eq!(claimed["pubkey"], owner.public_key().to_string());
+
+    // Setup is now complete and cannot be claimed again.
+    let setup = json_body(request(&app, "GET", "/admin/api/setup", "", None).await).await;
+    assert_eq!(setup["setup_required"], false);
+    let retry_auth = authorization(&stranger, &claim_url, "POST", &body, Some(&challenge));
+    assert_eq!(
+        request(&app, "POST", claim_path, &body, Some(&retry_auth))
+            .await
+            .status(),
+        StatusCode::CONFLICT
+    );
+
+    // Claimed owner can now call /admin/api/me as root; stranger is forbidden.
+    let me_url = format!("{BASE}/admin/api/me");
+    let owner_me = authorization(&owner, &me_url, "GET", "", None);
+    let me = json_body(request(&app, "GET", "/admin/api/me", "", Some(&owner_me)).await).await;
+    assert_eq!(me["pubkey"], owner.public_key().to_string());
+    assert_eq!(me["role"], "root");
+
+    let stranger_me = authorization(&stranger, &me_url, "GET", "", None);
+    assert_eq!(
+        request(&app, "GET", "/admin/api/me", "", Some(&stranger_me))
+            .await
+            .status(),
+        StatusCode::FORBIDDEN
+    );
+
+    // Restarting with the persisted config.json skips setup and keeps owner as root.
+    let restarted_state = almond::build_state(&cfg).await.unwrap();
+    assert!(restarted_state.admin.setup_token().await.is_none());
+    let restarted = almond::create_app(restarted_state);
+    let owner_me = authorization(&owner, &me_url, "GET", "", None);
+    assert_eq!(
+        request(&restarted, "GET", "/admin/api/me", "", Some(&owner_me))
+            .await
+            .status(),
+        StatusCode::OK
+    );
+
+    drop(app);
+    drop(restarted);
+    tokio::fs::remove_dir_all(root).await.unwrap();
+}
+
+#[tokio::test]
+async fn admin_status_breakdown_and_blob_sorting() {
+    let root = std::env::temp_dir().join(format!("almond-stats-{}", uuid::Uuid::new_v4()));
+    tokio::fs::create_dir_all(&root).await.unwrap();
+    let admin = Keys::generate();
+    let mut cfg = almond::Config::defaults();
+    cfg.storage_path = root.join("storage");
+    cfg.admin_npubs = vec![admin.public_key()];
+    let state = almond::build_state(&cfg).await.unwrap();
+
+    // Populate three blobs with different sizes, timestamps, and MIME types.
+    let h_small = "1".repeat(64);
+    let h_mid = "2".repeat(64);
+    let h_large = "3".repeat(64);
+    for (hash, mime, size, created_at, origin) in [
+        (
+            &h_small,
+            "image/png",
+            100u64,
+            1_700_000_001u64,
+            almond::models::BlobOrigin::Upload,
+        ),
+        (
+            &h_mid,
+            "video/mp4",
+            5_000u64,
+            1_700_000_003u64,
+            almond::models::BlobOrigin::Upload,
+        ),
+        (
+            &h_large,
+            "image/webp",
+            20_000u64,
+            1_700_000_002u64,
+            almond::models::BlobOrigin::UpstreamCache,
+        ),
+    ] {
+        state
+            .file_index
+            .insert(
+                hash.clone(),
+                almond::models::FileMetadata {
+                    location: almond::models::FileLocation::Local(
+                        root.join("storage").join("uploads").join(hash),
+                    ),
+                    extension: None,
+                    mime_type: Some(mime.to_owned()),
+                    size,
+                    created_at,
+                    pubkey: None,
+                    expiration: None,
+                    origin,
+                },
+            )
+            .await;
+    }
+
+    let app = almond::create_app(state);
+
+    let status_path = "/admin/api/status";
+    let auth = authorization(&admin, &format!("{BASE}{status_path}"), "GET", "", None);
+    let status = json_body(request(&app, "GET", status_path, "", Some(&auth)).await).await;
+    assert_eq!(status["blob_count"], 3);
+    assert_eq!(status["total_bytes"], 25_100);
+    assert_eq!(status["by_category"]["image"]["count"], 2);
+    assert_eq!(status["by_category"]["image"]["bytes"], 20_100);
+    assert_eq!(status["by_category"]["video"]["count"], 1);
+    assert_eq!(status["by_origin"]["upload"]["count"], 2);
+    assert_eq!(status["by_origin"]["upstream_cache"]["count"], 1);
+    assert_eq!(status["by_mime_type"][0]["mime_type"], "image/webp");
+
+    // Sort by largest with pagination.
+    let largest_path = "/admin/api/blobs?sort=largest&limit=2";
+    let auth = authorization(&admin, &format!("{BASE}{largest_path}"), "GET", "", None);
+    let page1 = json_body(request(&app, "GET", largest_path, "", Some(&auth)).await).await;
+    assert_eq!(page1["total_matched"], 3);
+    assert_eq!(page1["items"][0]["hash"], h_large);
+    assert_eq!(page1["items"][1]["hash"], h_mid);
+    assert_eq!(page1["next_offset"], 2);
+
+    // Offset page 2.
+    let page2_path = "/admin/api/blobs?sort=largest&limit=2&offset=2";
+    let auth = authorization(&admin, &format!("{BASE}{page2_path}"), "GET", "", None);
+    let page2 = json_body(request(&app, "GET", page2_path, "", Some(&auth)).await).await;
+    assert_eq!(page2["items"].as_array().unwrap().len(), 1);
+    assert_eq!(page2["items"][0]["hash"], h_small);
+    assert!(page2["next_offset"].is_null());
+
+    // Sort by newest.
+    let newest_path = "/admin/api/blobs?sort=newest";
+    let auth = authorization(&admin, &format!("{BASE}{newest_path}"), "GET", "", None);
+    let newest = json_body(request(&app, "GET", newest_path, "", Some(&auth)).await).await;
+    assert_eq!(newest["items"][0]["hash"], h_mid);
+
+    drop(app);
+    tokio::fs::remove_dir_all(root).await.unwrap();
+}

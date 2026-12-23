@@ -32,6 +32,7 @@ export default defineConfig({
         text: 'Configuration',
         items: [
           { text: 'Overview', link: '/configuration/' },
+          { text: 'Admin console', link: '/configuration/admin' },
           { text: 'Command-line flags', link: '/configuration/cli' },
           { text: 'Environment variables', link: '/configuration/environment' },
         ],

@@ -66,13 +66,7 @@ async fn blossom_endpoints_are_readable_from_any_origin_but_operator_pages_are_a
     }
 
     // Operator pages only echo an allowlisted origin, never a wildcard.
-    for path in [
-        "/_wot",
-        "/_upstream",
-        "/metrics",
-        "/filter-test.html",
-        "/inventory-test.html",
-    ] {
+    for path in ["/_wot", "/_upstream", "/metrics"] {
         let allowed = send(&app, request(Method::GET, path, Some(ORIGIN))).await;
         assert_eq!(
             header_of(&allowed, header::ACCESS_CONTROL_ALLOW_ORIGIN),
@@ -126,7 +120,7 @@ async fn preflight_is_answered_by_the_middleware_and_forbidden_for_unlisted_oper
         Some("86400")
     );
 
-    let allowed = send(&app, request(Method::OPTIONS, "/config", Some(ORIGIN))).await;
+    let allowed = send(&app, request(Method::OPTIONS, "/metrics", Some(ORIGIN))).await;
     assert_eq!(allowed.status(), StatusCode::NO_CONTENT);
     assert_eq!(
         header_of(&allowed, header::ACCESS_CONTROL_ALLOW_ORIGIN),
@@ -134,7 +128,7 @@ async fn preflight_is_answered_by_the_middleware_and_forbidden_for_unlisted_oper
     );
 
     for origin in [Some("https://evil.example"), None] {
-        let denied = send(&app, request(Method::OPTIONS, "/config", origin)).await;
+        let denied = send(&app, request(Method::OPTIONS, "/metrics", origin)).await;
         assert_eq!(denied.status(), StatusCode::FORBIDDEN, "{origin:?}");
         assert!(!denied
             .headers()

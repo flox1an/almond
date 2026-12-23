@@ -21,12 +21,13 @@ Almond pages and diagnostics:
 
 | Method and path | Purpose |
 |---|---|
-| `GET /` | Homepage |
+| `GET /` | Homepage: who may upload, size limit and retention |
 | `GET /favicon.ico` | Almond favicon; disabled together with the homepage |
-| `GET /config` | Config editor |
+| `GET /renew` | Page to pay for keeping a file longer; only with paid uploads and the homepage enabled |
 | `GET /filter` | [Binary Fuse 16 filter](/blossom/filter-spec) over all stored hashes |
 | `GET /inventory` | [BUD-14](https://github.com/hzrd149/blossom/pull/120) Bloom filter (`BLMF` v1) over public hashes; reference implementation for comparison with `/filter` |
 | `GET /metrics` | Prometheus metrics; requires `Authorization: Bearer <ALMOND_METRICS_TOKEN>` |
+| `GET /admin/` | [Admin console](/configuration/admin); all `/admin` routes return `404` with `ALMOND_ADMIN_ENABLED=false` |
 | `GET /admin/wallet` | Operator wallet balance; requires admin NIP-98 authorization |
 | `POST /admin/withdraw`, `GET /admin/withdraw/<request-id>`, `POST /admin/withdraw/<request-id>/reclaim` | Export, inspect or reclaim operator Cashu; require admin NIP-98 authorization |
 | `GET /_upstream` | Configured upstream servers |

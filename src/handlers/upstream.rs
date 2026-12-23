@@ -156,7 +156,7 @@ fn attach_fill(
                 xs_servers: xs_servers.map(<[String]>::to_vec),
                 author_pubkey: author_pubkey.cloned(),
             };
-            tokio::spawn(run_fill(
+            state.spawn_detached(run_fill(
                 state.clone(),
                 lease,
                 sources,
