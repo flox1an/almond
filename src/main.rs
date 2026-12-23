@@ -11,16 +11,40 @@ use tracing::{error, info, warn};
 #[global_allocator]
 static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
+fn exit_config_error(error: &config::ConfigError) -> ! {
+    eprintln!("{}", error.cli_message());
+    std::process::exit(2);
+}
+
 fn main() {
     // Config file and deprecated names go into the process environment, so
     // this must happen before the tokio runtime starts any thread.
     let legacy_warnings = match config::load_env_file() {
         Ok(warnings) => warnings,
-        Err(error) => {
-            eprintln!("❌ Configuration error: {error}");
-            std::process::exit(1);
-        }
+        Err(error) => exit_config_error(&error),
     };
+
+    // Parse and validate configuration — boot errors exit here.
+    let cfg = match Config::load() {
+        Ok(cfg) => cfg,
+        Err(error) => exit_config_error(&error),
+    };
+
+    if cfg.check_config {
+        for warning in &legacy_warnings {
+            eprintln!("warning: {warning}");
+        }
+        println!("Configuration OK");
+        return;
+    }
+    if cfg.print_config {
+        for warning in &legacy_warnings {
+            eprintln!("warning: {warning}");
+        }
+        print!("{}", cfg.render_effective_config());
+        return;
+    }
+
     tracing_subscriber::fmt()
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env()
@@ -30,15 +54,6 @@ fn main() {
     for warning in legacy_warnings {
         warn!("⚠️ {warning}");
     }
-
-    // Parse and validate configuration — boot errors exit here.
-    let cfg = match Config::load() {
-        Ok(cfg) => cfg,
-        Err(error) => {
-            error!("❌ Configuration error: {error}");
-            std::process::exit(1);
-        }
-    };
 
     tokio::runtime::Builder::new_multi_thread()
         .enable_all()

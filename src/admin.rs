@@ -14,7 +14,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, BTreeSet, HashMap},
     path::{Path, PathBuf},
     sync::OnceLock,
     time::{SystemTime, UNIX_EPOCH},
@@ -25,6 +25,7 @@ type Env = BTreeMap<String, String>;
 static PROCESS_ENV: OnceLock<Env> = OnceLock::new();
 static DOTENV_ENV: OnceLock<Env> = OnceLock::new();
 static EXTERNAL_ENV: OnceLock<Env> = OnceLock::new();
+static MANAGED_KEYS: OnceLock<BTreeSet<String>> = OnceLock::new();
 fn env_snapshot() -> Env {
     std::env::vars().filter(|(_, v)| !v.is_empty()).collect()
 }
@@ -103,6 +104,17 @@ fn source(name: &str) -> &'static str {
         "default"
     }
 }
+
+/// Source label for the effective configuration report (`--print-config`).
+/// Unlike the admin API source, `dotenv` is shown as "config file" and a
+/// value installed from the managed file is reported as "managed".
+pub(crate) fn effective_source(name: &str) -> &'static str {
+    match source(name) {
+        "dotenv" => "config file",
+        "default" if MANAGED_KEYS.get().is_some_and(|keys| keys.contains(name)) => "managed",
+        other => other,
+    }
+}
 fn infrastructure(name: &str) -> bool {
     matches!(
         name,
@@ -126,6 +138,8 @@ fn infrastructure(name: &str) -> bool {
             | "metrics_token"
             | "serve_files_path"
             | "serve_files_manifest_dir"
+            | "check_config"
+            | "print_config"
     )
 }
 fn secret(name: &str) -> bool {
@@ -138,14 +152,16 @@ fn schema() -> Vec<(String, Option<String>)> {
     Config::command()
         .get_arguments()
         .filter_map(|arg| {
-            arg.get_long().map(|long| {
-                (
-                    long.replace('-', "_"),
-                    arg.get_default_values()
-                        .first()
-                        .map(|s| s.to_string_lossy().into_owned()),
-                )
-            })
+            let long = arg.get_long()?;
+            if matches!(long, "check-config" | "print-config") {
+                return None;
+            }
+            Some((
+                long.replace('-', "_"),
+                arg.get_default_values()
+                    .first()
+                    .map(|s| s.to_string_lossy().into_owned()),
+            ))
         })
         .collect()
 }
@@ -222,6 +238,7 @@ pub(crate) fn install_managed() -> Result<(), crate::ConfigError> {
     let (doc, _) = read_managed(path.as_deref().map(Path::new))
         .map_err(|message| crate::ConfigError { message })?;
     validate_settings(&doc.settings).map_err(|message| crate::ConfigError { message })?;
+    let _ = MANAGED_KEYS.set(doc.settings.keys().cloned().collect());
     for (name, value) in doc.settings {
         if source(&name) == "default" {
             let value = scalar(&value).map_err(|message| crate::ConfigError { message })?;

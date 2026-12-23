@@ -32,7 +32,15 @@ cargo run --release     # listens on 127.0.0.1:3000
 Almond is now at `http://localhost:3000`. Out of the box anyone with a valid
 Nostr signature may upload and mirror, and nothing expires. Before exposing it,
 set at least `ALMOND_PUBLIC_URL` and either `ALMOND_ALLOWED_NPUBS` or a retention
-limit:
+limit.
+
+Validate a configuration without starting the server, or inspect effective
+values and their sources with secrets masked:
+
+```bash
+almond --check-config
+almond --print-config
+```
 
 ```dotenv
 ALMOND_PUBLIC_URL=https://blossom.example.com
