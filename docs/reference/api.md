@@ -28,13 +28,19 @@ Almond pages and diagnostics:
 | `GET /inventory` | [BUD-14](https://github.com/hzrd149/blossom/pull/120) Bloom filter (`BLMF` v1) over public hashes; reference implementation for comparison with `/filter` |
 | `GET /metrics` | Prometheus metrics; requires `Authorization: Bearer <ALMOND_METRICS_TOKEN>` |
 | `GET /admin/` | [Admin console](/configuration/admin); all `/admin` routes return `404` with `ALMOND_ADMIN_ENABLED=false` |
-| `GET /admin/wallet` | Operator wallet balance; requires admin NIP-98 authorization |
+| `POST /admin/api/session`, `DELETE /admin/api/session` | Open an 8-hour read-only session with admin NIP-98 authorization, or end it |
+| `GET /admin/wallet` | Operator wallet balance; requires admin NIP-98 authorization or a session |
 | `POST /admin/withdraw`, `GET /admin/withdraw/<request-id>`, `POST /admin/withdraw/<request-id>/reclaim` | Export, inspect or reclaim operator Cashu; require admin NIP-98 authorization |
 | `GET /_upstream` | Configured upstream servers |
 | `GET /_wot` | Bloom filter of the web of trust (`?format=json\|bin`, `?fp=`, `?test=<hex pubkey>`) |
 
-Wallet authorization is a breaking cutover: `Authorization: Bearer` and the
-storage-directory `admin-token` credential no longer grant access. Configure
+`POST /admin/api/session` returns `{"token":"...","expires_at":<unix seconds>}`.
+Sent as `Authorization: Bearer <token>`, it allows `GET` requests under `/admin`
+except `/admin/withdraw/…`, which returns spendable ecash. Everything else has to be
+signed.
+
+The storage-directory `admin-token` credential of older versions no longer grants
+access. Configure
 `ALMOND_ADMIN_NPUBS` (`--admin-npubs`) and `ALMOND_PUBLIC_URL` (`--public-url`),
 then sign each request with a fresh NIP-98 event in
 `Authorization: Nostr <base64-event>`. The event binds the exact absolute URL

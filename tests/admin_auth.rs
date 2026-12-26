@@ -452,3 +452,91 @@ async fn admin_status_breakdown_and_blob_sorting() {
     drop(app);
     tokio::fs::remove_dir_all(root).await.unwrap();
 }
+
+#[tokio::test]
+async fn sessions_only_read_and_end_with_the_administrator() {
+    let root = std::env::temp_dir().join(format!("almond-session-{}", uuid::Uuid::new_v4()));
+    tokio::fs::create_dir_all(&root).await.unwrap();
+    let admin = Keys::generate();
+    let stranger = Keys::generate();
+    let mut cfg = almond::Config::defaults();
+    cfg.storage_path = root.join("storage");
+    cfg.managed_config = Some(root.join("managed.json"));
+    cfg.admin_npubs = vec![admin.public_key()];
+    let app = almond::create_app(almond::build_state(&cfg).await.unwrap());
+    let challenge = json_body(request(&app, "GET", "/admin/api/challenge", "", None).await).await
+        ["challenge"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    let path = "/admin/api/session";
+    let url = format!("{BASE}{path}");
+    let auth = authorization(&stranger, &url, "POST", "", Some(&challenge));
+    let refused = request(&app, "POST", path, "", Some(&auth)).await;
+    assert_eq!(refused.status(), StatusCode::FORBIDDEN);
+    let auth = authorization(&admin, &url, "POST", "", Some(&challenge));
+    let session = json_body(request(&app, "POST", path, "", Some(&auth)).await).await;
+    let token = format!("Bearer {}", session["token"].as_str().unwrap());
+
+    let status = |method: &'static str, path: &'static str, body: &'static str, app: &Router| {
+        let (app, token) = (app.clone(), token.clone());
+        async move {
+            request(&app, method, path, body, Some(&token))
+                .await
+                .status()
+        }
+    };
+    assert_eq!(
+        status("GET", "/admin/api/me", "", &app).await,
+        StatusCode::OK
+    );
+    assert_eq!(
+        status("GET", "/admin/api/settings", "", &app).await,
+        StatusCode::OK
+    );
+    for (method, path) in [
+        ("PATCH", "/admin/api/settings"),
+        ("PATCH", "/admin/api/collaborators"),
+        ("POST", "/admin/api/actions"),
+        ("POST", "/admin/api/session"),
+        ("GET", "/admin/withdraw/some-id"),
+        ("POST", "/admin/withdraw"),
+    ] {
+        assert_eq!(
+            status(method, path, "{}", &app).await,
+            StatusCode::UNAUTHORIZED,
+            "{method} {path}"
+        );
+    }
+    assert_eq!(
+        request(&app, "GET", "/admin/api/me", "", Some("Bearer nonsense"))
+            .await
+            .status(),
+        StatusCode::UNAUTHORIZED
+    );
+
+    // Saving settings rebuilds the state: the session survives, unless its
+    // owner is no longer an administrator.
+    let rebuilt = almond::create_app(almond::build_state(&cfg).await.unwrap());
+    assert_eq!(
+        status("GET", "/admin/api/me", "", &rebuilt).await,
+        StatusCode::OK
+    );
+    cfg.admin_npubs = vec![stranger.public_key()];
+    let revoked = almond::create_app(almond::build_state(&cfg).await.unwrap());
+    assert_eq!(
+        status("GET", "/admin/api/me", "", &revoked).await,
+        StatusCode::FORBIDDEN
+    );
+
+    assert_eq!(
+        status("DELETE", "/admin/api/session", "", &app).await,
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(
+        status("GET", "/admin/api/me", "", &app).await,
+        StatusCode::UNAUTHORIZED
+    );
+    tokio::fs::remove_dir_all(root).await.unwrap();
+}

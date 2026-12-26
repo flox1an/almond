@@ -9,10 +9,10 @@
   --fg: #eef1f4;
   --muted: #8c98a6;
   --dim: #5e6a78;
-  --accent: #e86a82;
-  --accent-hover: #f08297;
-  --accent-tint: rgba(232, 106, 130, 0.13);
-  --accent-ring: rgba(232, 106, 130, 0.45);
+  --accent: #ff3d68;
+  --accent-hover: #ff6f8e;
+  --accent-tint: rgba(255, 61, 104, 0.13);
+  --accent-ring: rgba(255, 61, 104, 0.45);
   --mint: #4cd9a4;
   --mint-tint: rgba(76, 217, 164, 0.12);
   --amber: #e6a94c;
@@ -392,8 +392,8 @@ button, input, textarea, select { font: inherit; }
   white-space: nowrap;
 }
 .btn.small { padding: 0.38rem 0.72rem; font-size: 12.5px; }
-.btn.primary { background: var(--accent); color: #14060a; border-color: var(--accent); }
-.btn.primary:hover { background: var(--accent-hover); border-color: var(--accent-hover); }
+.btn.primary { background: var(--accent); color: #fff; border-color: var(--accent); }
+.btn.primary:hover { background: #e62e57; border-color: #e62e57; }
 .btn.secondary { background: var(--surface-raised); color: var(--fg); border-color: var(--line-strong); }
 .btn.secondary:hover { background: #1e242d; }
 .btn.ghost { background: transparent; color: var(--muted); border-color: var(--line); }
@@ -562,7 +562,7 @@ tbody tr:hover { background: rgba(255, 255, 255, 0.02); }
 }
 .setting-row:last-child { border-bottom: 0; }
 .setting-row.inline { flex-direction: row; align-items: center; justify-content: space-between; gap: 1.5rem; }
-.setting-row.dirty { background: rgba(232, 106, 130, 0.04); margin: 0 -1.25rem; padding: 1.35rem 1.25rem; }
+.setting-row.dirty { background: rgba(255, 61, 104, 0.04); margin: 0 -1.25rem; padding: 1.35rem 1.25rem; }
 .setting-row p { margin: 0; }
 .setting-title { display: flex; align-items: center; gap: 0.6rem; flex-wrap: wrap; }
 .setting-name { margin: 0; font-size: 14.5px; font-weight: 600; }
@@ -624,7 +624,7 @@ tbody tr:hover { background: rgba(255, 255, 255, 0.02); }
 .goal.active { border-color: var(--accent); background: var(--accent-tint); }
 .goal:disabled { cursor: not-allowed; opacity: 0.55; }
 
-.advanced > summary { cursor: pointer; font-weight: 600; }
+.advanced > summary, .outside > summary { cursor: pointer; font-weight: 600; }
 .advanced > summary .muted { margin-left: 0.6rem; font-weight: 400; }
 
 /* Toggle switch */

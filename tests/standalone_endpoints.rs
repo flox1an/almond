@@ -361,3 +361,34 @@ async fn metrics_are_hidden_without_a_token_and_require_the_exact_bearer_with_on
         tokio::fs::remove_dir_all(root).await.unwrap();
     }
 }
+
+#[tokio::test]
+async fn stored_pages_do_not_share_the_console_origin() {
+    let root = std::env::temp_dir().join(format!("almond-sandbox-{}", uuid::Uuid::new_v4()));
+    let blobs = [
+        ("a", "html", true),
+        ("b", "svg", true),
+        ("c", "unknown", true),
+        ("d", "png", false),
+    ];
+    for (digit, extension, _) in blobs {
+        let dir = root.join("uploads").join(digit);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join(format!("{}.{extension}", digit.repeat(64))), "x").unwrap();
+    }
+    let mut cfg = Config::defaults();
+    cfg.storage_path = root.clone();
+    let app = almond::create_app(almond::build_state(&cfg).await.unwrap());
+    for (digit, extension, sandboxed) in blobs {
+        let path = format!("/{}.{extension}", digit.repeat(64));
+        let response = send(&app, request(Method::GET, &path, None)).await;
+        assert_eq!(response.status(), StatusCode::OK, "{extension}");
+        let policy = header_of(&response, header::CONTENT_SECURITY_POLICY);
+        assert_eq!(
+            policy.is_some_and(|p| p.starts_with("sandbox") && !p.contains("same-origin")),
+            sandboxed,
+            "{extension}: {policy:?}"
+        );
+    }
+    std::fs::remove_dir_all(root).unwrap();
+}

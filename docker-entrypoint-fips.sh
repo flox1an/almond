@@ -224,9 +224,10 @@ fi
 # name nor its deprecated pre-0.5 alias, so `-e BIND_ADDR=...` keeps working.
 # ponytail: fold back into Dockerfile ENV once the aliases are removed.
 [ -n "${ALMOND_BIND_ADDR:-}${BIND_ADDR:-}" ] || export ALMOND_BIND_ADDR='[::]:3000'
-[ -n "${ALMOND_PUBLIC_URL:-}${PUBLIC_URL:-}" ] || export ALMOND_PUBLIC_URL=http://localhost:3000
-[ -n "${ALMOND_STORAGE_MAX_FILES:-}${MAX_TOTAL_FILES:-}" ] || export ALMOND_STORAGE_MAX_FILES=1000000
-[ -n "${ALMOND_CLEANUP_INTERVAL:-}${CLEANUP_INTERVAL_SECS:-}" ] || export ALMOND_CLEANUP_INTERVAL=60s
+# Defaults that rank below config.json, so the admin console can change them.
+export ALMOND_DEFAULT_PUBLIC_URL=http://localhost:3000
+export ALMOND_DEFAULT_STORAGE_MAX_FILES=1000000
+export ALMOND_DEFAULT_CLEANUP_INTERVAL=60s
 
 # Write TLS cert/key from environment variables if provided
 if [ -n "${TLS_CERT:-}" ] && [ -n "${TLS_KEY:-}" ]; then
@@ -242,7 +243,7 @@ FIPS_PID="$!"
 
 echo "Starting Almond Blossom Server with FIPS support"
 echo "  ALMOND_BIND_ADDR=${ALMOND_BIND_ADDR}"
-echo "  ALMOND_PUBLIC_URL=${ALMOND_PUBLIC_URL}"
+echo "  ALMOND_PUBLIC_URL=${ALMOND_PUBLIC_URL:-}"
 echo "  ALMOND_STORAGE_PATH=${ALMOND_STORAGE_PATH:-./files}"
 echo "  ALMOND_UPSTREAM_SERVERS=${ALMOND_UPSTREAM_SERVERS:-}"
 echo "  FIPS_CONFIG_PATH=${FIPS_CONFIG_PATH}"

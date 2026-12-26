@@ -129,8 +129,73 @@ $('dialog-cancel').addEventListener('click', () => $('dialog').close(''));
 
 // ---------------------------------------------------------------- API
 
+// Signing in opens a session that can only read. Every change is signed on its
+// own. The token lives in this tab only: uploaded pages share this origin, and a
+// cookie would let them read the console.
+const SESSION_KEY = 'almond-session';
+let session = null;
 let signer = null;
 let mePubkey = '';
+
+function keepSession(next) {
+  session = next;
+  if (next) sessionStorage.setItem(SESSION_KEY, JSON.stringify(next));
+  else sessionStorage.removeItem(SESSION_KEY);
+}
+function storedSession() {
+  try {
+    const stored = JSON.parse(sessionStorage.getItem(SESSION_KEY));
+    return stored?.token && stored.expires_at > Date.now() / 1000 ? stored : null;
+  } catch {
+    return null;
+  }
+}
+
+/** The signer for a change. After a page reload it has to be connected again. */
+async function needSigner() {
+  if (signer) return signer;
+  let candidate;
+  if (session?.via === 'extension' && window.nostr) candidate = new ExtensionSigner();
+  else {
+    const uri = await ask({
+      title: 'Connect your signer again',
+      body: 'You are still signed in, but changes need a signature. Paste the bunker address of your remote signer.',
+      label: 'Bunker address',
+      confirm: 'Connect',
+    });
+    if (!uri) throw new Error('Nothing was changed: no signer is connected.');
+    candidate = await bunker(uri);
+  }
+  if ((await candidate.getPublicKey()) !== mePubkey) {
+    candidate.close?.();
+    throw new Error('Your signer now uses a different key than the one you signed in with. Switch back, or disconnect and sign in again.');
+  }
+  signer = candidate;
+  return signer;
+}
+
+const endSession = ({ token }) =>
+  fetch('/admin/api/session', { method: 'DELETE', headers: { Authorization: `Bearer ${token}` } }).catch(() => {});
+
+/** Sign in again once when the session has ended, however many requests notice. */
+let renewal = null;
+function renewSession() {
+  renewal ||= (async () => {
+    const [as, via] = [signer, session?.via];
+    try {
+      const next = await api('/admin/api/session', 'POST', undefined, as);
+      if (signer === as) keepSession({ ...next, via });
+      else {
+        // Disconnected while the signer was asking.
+        await endSession(next);
+        throw new Error('You disconnected before the sign-in was finished.');
+      }
+    } finally {
+      renewal = null;
+    }
+  })();
+  return renewal;
+}
 
 async function challenge() {
   const response = await fetch('/admin/api/challenge', { cache: 'no-store' });
@@ -138,9 +203,25 @@ async function challenge() {
   return (await response.json()).challenge;
 }
 
-/** NIP-98 signed request. */
-async function api(path, method = 'GET', body, as = signer) {
-  if (!as) throw new Error('Connect a signer first.');
+/** Reads use the session; changes and ecash lookups carry their own NIP-98 signature. */
+async function api(path, method = 'GET', body, as) {
+  if (method === 'GET' && !path.startsWith('/admin/withdraw')) {
+    const read = () => fetch(path, { headers: { Authorization: `Bearer ${session?.token}` }, cache: 'no-store' });
+    const used = session;
+    let response = await read();
+    if (response.status === 401) {
+      if (session !== used) return result(await read()); // Another request renewed it.
+      if (!signer) {
+        keepSession(null);
+        await showGate();
+        throw new Error('Your session has ended. Sign in again.');
+      }
+      await renewSession();
+      response = await read();
+    }
+    return result(response);
+  }
+  as ||= await needSigner();
   const url = new URL(path, location.origin).href;
   const payload = body === undefined ? undefined : JSON.stringify(body);
   const tags = [['u', url], ['method', method]];
@@ -153,7 +234,10 @@ async function api(path, method = 'GET', body, as = signer) {
   const event = await as.signEvent({ kind: 27235, created_at: Math.floor(Date.now() / 1000), tags, content: '' });
   const headers = { Authorization: `Nostr ${btoa(JSON.stringify(event))}` };
   if (payload !== undefined) headers['Content-Type'] = 'application/json';
-  const response = await fetch(url, { method, headers, body: payload, cache: 'no-store' });
+  return result(await fetch(url, { method, headers, body: payload, cache: 'no-store' }));
+}
+
+async function result(response) {
   if (!response.ok) {
     let message = await response.text();
     try {
@@ -183,7 +267,7 @@ function serverStatus(state) {
   $('status-label').textContent = { online: 'ONLINE', reloading: 'RELOADING' }[state] || 'STANDBY';
 }
 function showUptime() {
-  $('status-uptime').textContent = signer && bootedAt ? `up ${duration((Date.now() - bootedAt) / 1000)}` : '';
+  $('status-uptime').textContent = session && bootedAt ? `up ${duration((Date.now() - bootedAt) / 1000)}` : '';
 }
 setInterval(showUptime, 10_000);
 
@@ -210,9 +294,25 @@ async function showGate() {
   );
 }
 
-async function enter(candidate) {
-  const me = await api('/admin/api/me', 'GET', undefined, candidate);
+async function enter(candidate, opened) {
+  const via = candidate instanceof ExtensionSigner ? 'extension' : 'bunker';
+  keepSession({ ...(opened || await api('/admin/api/session', 'POST', undefined, candidate)), via });
   signer = candidate;
+  await openWorkspace();
+}
+
+async function openWorkspace() {
+  let me;
+  try {
+    me = await api('/admin/api/me');
+  } catch (e) {
+    // No longer an administrator.
+    if (e.status === 403) {
+      keepSession(null);
+      await showGate();
+    }
+    throw e;
+  }
   mePubkey = me.pubkey;
   $('auth-gate').hidden = true;
   $('workspace').hidden = false;
@@ -233,10 +333,10 @@ async function enter(candidate) {
 async function claim(candidate) {
   const token = $('setup-token').value.trim();
   if (!token) throw new Error('Paste the setup token from the server log first.');
-  await api('/admin/api/setup/claim', 'POST', { token }, candidate);
+  const claimed = await api('/admin/api/setup/claim', 'POST', { token }, candidate);
   $('setup-panel').hidden = true;
   $('connect-panel').hidden = false;
-  await enter(candidate);
+  await enter(candidate, claimed.session);
   notice('You are now root administrator of this server.', 'ok');
 }
 
@@ -284,6 +384,9 @@ $('disconnect').addEventListener('click', () => run(async () => {
   })) === null) return;
   signer?.close?.();
   signer = null;
+  const ended = session;
+  keepSession(null);
+  if (ended) await endSession(ended);
   staged.clear();
   forgetView();
   updateStagedBar();
@@ -301,7 +404,7 @@ const currentSection = () => {
 const loaders = { overview, blobs, reports, settings, access, wallet, activity };
 
 async function navigate() {
-  if (!signer) return;
+  if (!session) return;
   const current = currentSection();
   for (const name of SECTIONS) $(name).hidden = name !== current;
   for (const link of document.querySelectorAll('#sidebar-nav a')) {
@@ -325,7 +428,7 @@ const generations = {};
 async function latest(view, request) {
   const mine = (generations[view] = (generations[view] || 0) + 1);
   const data = await request;
-  return mine === generations[view] && signer ? data : null;
+  return mine === generations[view] && session ? data : null;
 }
 
 // ---------------------------------------------------------------- overview
@@ -441,6 +544,7 @@ async function moderate(action, hash, done, reportIds = []) {
   const reason = await ask({ title: `${label}?`, body: `${hash}\n\n${body}`, label: 'Reason (kept in the activity log)', confirm: label, danger });
   if (reason === null) return;
   if (!reason) throw new Error('A reason is required.');
+  await needSigner();
   let result;
   try {
     ({ results: [result] } = await api('/admin/api/actions', 'POST', { action, hashes: [hash], reason, report_ids: reportIds }));
@@ -555,7 +659,7 @@ $('upload-input').addEventListener('change', () => run(async () => {
   // Selecting the same file again has to fire another change event.
   $('upload-input').value = '';
   if (!files.length) return;
-  const as = signer;
+  const as = await needSigner();
   const failed = [];
   let done = 0;
   $('upload-button').disabled = true;
@@ -1295,10 +1399,28 @@ function settingControl(name, disabled) {
   }
 }
 
-const rowHead = (label, locked, title, required) => h('div', { class: 'setting-title' },
+const rowHead = (label, locked, title, required, by = '') => h('div', { class: 'setting-title' },
   h('h3', { class: 'setting-name', title }, label),
   required ? h('span', { class: 'required' }, 'Required') : null,
-  locked ? h('span', { class: 'pill locked', title: 'This value was set when the server was started and can only be changed there.' }, 'Fixed at startup') : null);
+  locked ? h('span', { class: 'pill locked' }, by ? `Set by ${by}` : 'Set outside') : null);
+
+/** What sets a value from outside: an environment variable or a flag. */
+const outside = () => Object.keys(SETTINGS).filter((name) => config.settings[name]?.set_by.length);
+
+/** One explanation for every locked setting, instead of the same text on each row. */
+function outsideNote() {
+  const names = outside();
+  if (!names.length || !config.writable) return null;
+  const lost = names.filter((name) => {
+    const { managed, saved, default: fallback } = config.settings[name];
+    return SETTINGS[name].kind === 'secret' ? managed == null : text(managed ?? fallback) !== text(saved);
+  });
+  return h('details', { class: 'panel outside', open: view.outside, ontoggle: (e) => { view.outside = e.target.open; } },
+    h('summary', {}, `${plural(names.length, 'setting')} ${names.length === 1 ? 'is' : 'are'} set outside`),
+    h('p', { class: 'setting-help' }, 'To change them here, delete them there (Docker, Coolify, command line) and restart. The values stay the same.',
+      lost.length ? ` Except these, which you have to set again: ${lost.map((name) => SETTINGS[name].label).join(', ')}.` : ''),
+    kv(names.map((name) => [SETTINGS[name].label, config.settings[name].set_by.join(', ')])));
+}
 
 function settingRow(name) {
   const { label, help, kind, hint } = SETTINGS[name];
@@ -1308,7 +1430,7 @@ function settingRow(name) {
   const fallback = field.default == null ? '' : ` (${describe(name, field.default)})`;
   return h('div', { class: `setting-row ${kind === 'bool' ? 'inline' : ''}`, 'data-name': name },
     h('div', { class: 'setting-meta' },
-      rowHead(label, !editable, `ALMOND_${name.toUpperCase()}`, SETTINGS[name].required?.()),
+      rowHead(label, !editable, `ALMOND_${name.toUpperCase()}`, SETTINGS[name].required?.(), field.set_by.join(', ')),
       help ? h('p', { class: 'setting-help' }, help) : null),
     settingControl(name, !editable),
     hint ? h('p', { class: 'setting-hint', 'aria-live': 'polite' }) : null,
@@ -1350,7 +1472,7 @@ function pickGoal(goal) {
   }
   renderSettings();
   if (goal.then) notice('Now add the servers whose files you want to keep copies of.');
-  if (skipped.length) notice(`Not changed, because it was fixed when the server was started: ${skipped.join(', ')}.`);
+  if (skipped.length) notice(`Not changed, because it is set outside this console: ${skipped.join(', ')}.`);
 }
 function goalPicker() {
   return h('div', { class: 'panel' },
@@ -1387,6 +1509,7 @@ function renderSettings() {
       kv(fixed.map((n) => [FIXED[n] || n.replaceAll('_', ' '), text(config.settings[n].saved).replaceAll(',', ', ')]))));
   }
   $('settings-groups').replaceChildren(...[
+    outsideNote(),
     settingsTab === 'basics' ? goalPicker() : null,
     h('div', { class: 'panel setting-list' }, main),
     advanced.length
@@ -1658,6 +1781,7 @@ $('withdraw-form').addEventListener('submit', (e) => {
     const id = $('request-id').value.trim();
     if (!Number.isSafeInteger(amount) || amount < 1 || !id) throw new Error('Enter a whole amount and a request ID.');
     if ((await ask({ title: `Withdraw ${count(amount)} sat?`, body: 'You receive an ecash token. Whoever has it can spend it, so keep it private.', confirm: 'Withdraw' })) === null) return;
+    await needSigner();
     $('lookup-id').value = id;
     try {
       showWithdrawal(await api('/admin/withdraw', 'POST', { amount, request_id: id }));
@@ -1718,4 +1842,8 @@ async function reconcile(item) {
   notice('Note saved.', 'ok');
 }
 
-run(showGate);
+run(async () => {
+  session = storedSession();
+  if (!session) return showGate();
+  await openWorkspace();
+});

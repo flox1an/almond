@@ -806,11 +806,13 @@ pub fn load_env_file() -> Result<Vec<String>, ConfigError> {
     remove_empty_almond_vars();
 
     let (translated, warnings) = translate_legacy(|name| std::env::var(name).ok());
+    crate::admin::capture_translated(translated.iter().map(|(name, _)| name.clone()).collect());
     for (name, value) in translated {
         std::env::set_var(name, value);
     }
     crate::admin::capture_external();
     crate::admin::install_managed()?;
+    crate::admin::install_image_defaults();
     Ok(warnings)
 }
 
@@ -959,6 +961,20 @@ const LEGACY_PAID: [(&str, &str); 3] = [
     ("FEATURE_PAID_MIRROR", "mirror"),
     ("FEATURE_PAID_DOWNLOAD", "download"),
 ];
+
+/// Deprecated variables in the environment that also set `ALMOND_*` variable `new`.
+pub(crate) fn legacy_names_in_use(new: &str) -> Vec<&'static str> {
+    let paid = LEGACY_PAID
+        .iter()
+        .map(|(old, _)| (*old, "CASHU_PAID"))
+        .chain(LEGACY.iter().map(|(old, name, _)| (*old, *name)));
+    paid.filter(|(old, name)| {
+        new.strip_prefix(ENV_PREFIX) == Some(*name)
+            && std::env::var(old).is_ok_and(|v| !v.trim().is_empty())
+    })
+    .map(|(old, _)| old)
+    .collect()
+}
 
 /// New `(ALMOND_* name, value)` pairs for every set deprecated name whose
 /// new name is unset, plus one warning per deprecated name seen.
