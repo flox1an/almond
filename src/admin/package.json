@@ -1,7 +1,10 @@
 {
   "private": true,
+  "type": "module",
   "scripts": {
-    "build": "esbuild source.js --bundle --format=esm --minify --outfile=app.js"
+    "build": "esbuild source.js --bundle --format=esm --minify --outfile=app.js",
+    "test": "node --test tests/*.test.js",
+    "coverage": "node --test --experimental-test-coverage --test-coverage-exclude='app.js' --test-coverage-exclude='node_modules/**' --test-coverage-exclude='tests/**' tests/*.test.js"
   },
   "devDependencies": {
     "applesauce-relay": "^7.1.0",
