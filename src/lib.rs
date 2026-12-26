@@ -367,7 +367,9 @@ pub fn create_app(state: AppState) -> Router {
         .route("/{filename}", delete(delete_blob))
         .route(
             "/{filename}",
-            get(handle_file_request).head(handle_file_request),
+            get(handle_file_request)
+                .head(handle_file_request)
+                .layer(axum::middleware::from_fn(middleware::isolate_documents)),
         );
     #[cfg(feature = "cashu")]
     let routes = routes.route(
@@ -377,6 +379,10 @@ pub fn create_app(state: AppState) -> Router {
     let routes = if state.admin_enabled {
         let admin_routes = Router::new()
             .route("/admin/api/me", get(admin::me))
+            .route(
+                "/admin/api/session",
+                axum::routing::post(admin::create_session).delete(admin::end_session),
+            )
             .route(
                 "/admin/api/settings",
                 get(admin::settings).patch(admin::update_settings),

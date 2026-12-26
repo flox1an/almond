@@ -146,8 +146,21 @@ async fn managed_precedence_revision_writes_and_restart() {
         assert_eq!(fields[name]["running_source"], source, "{name}");
         assert_eq!(fields[name]["running"], value, "{name}");
     }
-    assert_eq!(fields["storage_max_files"]["managed"], 11);
+    // Outside values are copied over whatever the file had, and stay read-only.
+    assert_eq!(fields["storage_max_files"]["managed"], "22");
     assert_eq!(fields["storage_max_files"]["editable"], false);
+    assert_eq!(
+        fields["storage_max_files"]["set_by"],
+        json!(["ALMOND_STORAGE_MAX_FILES"])
+    );
+    assert_eq!(fields["blob_max_size"]["managed"], "400MiB");
+    assert_eq!(
+        fields["blob_max_size"]["set_by"],
+        json!(["--blob-max-size"])
+    );
+    assert_eq!(fields["upload_max_age"]["managed"], "3d");
+    assert_eq!(fields["upstream_cache_ttl"]["set_by"], json!([]));
+    assert!(fields["storage_path"]["managed"].is_null());
     let revision = initial["revision"].as_str().unwrap();
     let original = std::fs::read(&managed).unwrap();
     let (status, _) = request(
@@ -215,7 +228,6 @@ async fn managed_precedence_revision_writes_and_restart() {
             }
         }
     }
-    assert_eq!(reloaded["revision"], saved["revision"]);
     assert_eq!(reloaded["settings"]["upstream_cache_ttl"]["running"], "4d");
     assert_eq!(
         reloaded["settings"]["upstream_cache_ttl"]["running_source"],
@@ -225,7 +237,7 @@ async fn managed_precedence_revision_writes_and_restart() {
         reloaded["settings"]["upstream_cache_ttl"]["restart_required"],
         false
     );
-    assert!(reloaded["settings"]["storage_max_files"]["managed"].is_null());
+    assert_eq!(reloaded["settings"]["storage_max_files"]["managed"], "22");
     assert_eq!(reloaded["settings"]["storage_max_files"]["running"], "22");
     let before_stale = std::fs::read(&managed).unwrap();
     let (status, _) = request(
@@ -321,6 +333,82 @@ async fn reload_survives_stalled_clients_and_unstartable_settings() {
     assert_eq!(restored["revision"], current["revision"]);
     assert_eq!(restored["settings"]["tls_enabled"]["saved"], "false");
 
+    drop(server);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+/// The path an operator takes from container variables to the console.
+#[tokio::test]
+async fn removed_variables_live_on_in_the_managed_file() {
+    let root = std::env::temp_dir().join(format!("almond-adopt-{}", uuid::Uuid::new_v4()));
+    std::fs::create_dir_all(&root).unwrap();
+    let keys = Keys::generate();
+    let client = reqwest::Client::new();
+    let launch = |vars: &[(&str, &str)]| {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap().to_string();
+        drop(listener);
+        let origin = format!("http://{address}");
+        let child = Command::new(env!("CARGO_BIN_EXE_almond"))
+            .env_clear()
+            .current_dir(&root)
+            .env("ALMOND_ADMIN_NPUBS", keys.public_key().to_bech32().unwrap())
+            .env("ALMOND_BIND_ADDR", address)
+            // What docker-entrypoint.sh sets.
+            .env("ALMOND_DEFAULT_PUBLIC_URL", &origin)
+            .env("ALMOND_DEFAULT_CLEANUP_INTERVAL", "61s")
+            .envs(vars.iter().copied())
+            .spawn()
+            .unwrap();
+        (Server(child), origin)
+    };
+
+    // A saved price without a mint cannot start; the old "off" switch wins.
+    std::fs::create_dir_all(root.join("files")).unwrap();
+    std::fs::write(
+        root.join("files/config.json"),
+        r#"{"version":1,"settings":{"cashu_paid":"upload"}}"#,
+    )
+    .unwrap();
+    let (server, origin) = launch(&[
+        ("FEATURE_PAID_UPLOAD", "false"),
+        ("MAX_TOTAL_SIZE", "150"),
+        ("ALMOND_METRICS_TOKEN", "hunter2"),
+        // Without its paths, a kept "true" would stop the next start.
+        ("ALMOND_TLS_ENABLED", "false"),
+        ("ALMOND_TLS_CERT", "/run/cert.pem"),
+    ]);
+    let first = wait_for_running(&client, &origin, &keys, "storage_max_size", "150MiB").await;
+    let fields = &first["settings"];
+    assert_eq!(fields["storage_max_size"]["editable"], false);
+    assert_eq!(
+        fields["storage_max_size"]["set_by"],
+        json!(["MAX_TOTAL_SIZE"])
+    );
+    assert_eq!(fields["metrics_token"]["managed"]["configured"], true);
+    assert!(!first.to_string().contains("hunter2"));
+    assert!(fields["tls_enabled"]["managed"].is_null());
+    assert!(fields["cashu_paid"]["managed"].is_null());
+    assert_eq!(fields["cashu_paid"]["editable"], false);
+    assert_eq!(
+        fields["cashu_paid"]["set_by"],
+        json!(["FEATURE_PAID_UPLOAD"])
+    );
+    // Image defaults neither lock a setting nor end up in the file.
+    assert_eq!(fields["cleanup_interval"]["running"], "61s");
+    assert_eq!(fields["cleanup_interval"]["default"], "61s");
+    assert_eq!(fields["cleanup_interval"]["editable"], true);
+    assert!(fields["cleanup_interval"]["managed"].is_null());
+    assert_eq!(fields["public_url"]["editable"], true);
+    drop(server);
+
+    let (server, origin) = launch(&[]);
+    let second = wait_for_running(&client, &origin, &keys, "storage_max_size", "150MiB").await;
+    let fields = &second["settings"];
+    assert_eq!(fields["storage_max_size"]["running_source"], "managed");
+    assert_eq!(fields["storage_max_size"]["editable"], true);
+    assert_eq!(fields["metrics_token"]["running"]["configured"], true);
+    assert_eq!(second["revision"], first["revision"]);
     drop(server);
     std::fs::remove_dir_all(root).unwrap();
 }

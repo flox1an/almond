@@ -1,191 +1,57 @@
-import { ExtensionSigner, NostrConnectSigner } from 'applesauce-signers';
-import { RelayPool } from 'applesauce-relay';
-import { decode, npubEncode } from 'nostr-tools/nip19';
+import { ExtensionSigner } from 'applesauce-signers';
+import {
+  api,
+  bunker,
+  challenge,
+  clearSigner,
+  endSession,
+  getPubkey,
+  getSession,
+  keepSession,
+  latest,
+  setOnSessionExpired,
+  setPubkey,
+  setSigner,
+  storedSession,
+} from './lib/api.js';
+import { $, ask, button, errorMessage, h, initDialog, kv, notice, run } from './lib/dom.js';
+import {
+  ITEMS,
+  amount,
+  bytes,
+  choice,
+  lines,
+  mediaExample,
+  npub,
+  originOf,
+  plural,
+  shortKey,
+  split,
+  text,
+  truthy,
+  unitsOf,
+  webAddress,
+} from './lib/format.js';
+import { setModerationStatusRefresher } from './components/moderation.js';
+import { overview, refreshStatus, setBrowseMimeHandler, showUptime } from './views/overview.js';
+import { blobs, browseMime, closeDetail, configureBlobs, findBlob, initBlobs } from './views/blobs.js';
+import { reports, setReportFindBlobHandler } from './views/reports.js';
+import { access, initAccess } from './views/access.js';
+import { initWallet, wallet } from './views/wallet.js';
+import { activity, setActivityFindBlobHandler } from './views/activity.js';
 
-NostrConnectSigner.pool = new RelayPool();
-
-// ---------------------------------------------------------------- helpers
-
-const $ = (id) => document.getElementById(id);
-
-/** Build an element. Text always goes through text nodes, never through HTML. */
-function h(tag, props = {}, ...children) {
-  const node = document.createElement(tag);
-  for (const [key, value] of Object.entries(props)) {
-    if (value == null || value === false) continue;
-    if (key === 'class') node.className = value;
-    else if (key.startsWith('on')) node.addEventListener(key.slice(2), value);
-    else if (key in node) node[key] = value;
-    else node.setAttribute(key, value === true ? '' : value);
-  }
-  node.append(...children.flat(Infinity).filter((child) => child != null));
-  return node;
-}
-
-function notice(text = '', kind = '') {
-  $('notice').className = `notice ${kind}`;
-  $('notice').textContent = text;
-  if (text) $('notice').scrollIntoView({ block: 'nearest' });
-}
-
-class ApiError extends Error {
-  constructor(status, message) {
-    super(message);
-    this.status = status;
-  }
-}
-
-const errorMessage = (e) => (e instanceof Error ? e.message : String(e));
-
-/** Run a user action: clear the old notice, report a failure. */
-async function run(action) {
-  try {
-    notice();
-    await action();
-  } catch (e) {
-    notice(errorMessage(e), 'error');
-  }
-}
-
-const button = (text, action, kind = 'secondary') =>
-  h('button', { type: 'button', class: `btn small ${kind}`, onclick: () => run(action) }, text);
-const pill = (text, kind = '') => h('span', { class: `pill ${kind}` }, text);
-const empty = (text) => h('div', { class: 'empty-state' }, text);
-const code = (value) =>
-  h('pre', { class: 'code-block' }, typeof value === 'string' ? value : JSON.stringify(value, null, 2));
-const raw = (label, value) => h('details', {}, h('summary', { class: 'muted small' }, label), code(value));
-const kv = (rows) =>
-  h('dl', { class: 'kv-list' }, rows.map(([name, value]) => [h('dt', {}, name), h('dd', { class: 'mono' }, value)]));
-
-function bytes(value) {
-  const units = ['B', 'KB', 'MB', 'GB', 'TB'];
-  let unit = 0;
-  while (value >= 1024 && unit < units.length - 1) {
-    value /= 1024;
-    unit += 1;
-  }
-  return `${unit && value < 100 ? value.toFixed(1) : Math.round(value)} ${units[unit]}`;
-}
-const count = (value) => Number(value).toLocaleString('en-US');
-const plural = (n, word) => `${count(n)} ${word}${n === 1 ? '' : 's'}`;
-function duration(seconds) {
-  const d = Math.floor(seconds / 86400);
-  const hours = Math.floor((seconds % 86400) / 3600);
-  const minutes = Math.floor((seconds % 3600) / 60);
-  if (d) return `${d}d ${hours}h`;
-  if (hours) return `${hours}h ${minutes}m`;
-  return minutes ? `${minutes}m` : `${Math.floor(seconds)}s`;
-}
-const dateTime = (seconds) => new Date(seconds * 1000).toLocaleString();
-const age = (seconds) => `${duration(Math.max(0, Date.now() / 1000 - seconds))} ago`;
-const shortHash = (hash) => `${hash.slice(0, 10)}…${hash.slice(-6)}`;
-const isHash = (value) => /^[0-9a-f]{64}$/.test(value);
-function npub(hex) {
-  try {
-    return npubEncode(hex);
-  } catch {
-    return hex;
-  }
-}
-const shortKey = (hex) => {
-  const key = npub(hex);
-  return `${key.slice(0, 11)}…${key.slice(-5)}`;
-};
-const lines = (value) => value.split(/[\s,]+/).filter(Boolean);
-function originOf(url) {
-  try {
-    return new URL(url).origin;
-  } catch {
-    return null;
-  }
-}
-
-/**
- * Confirmation dialog. Resolves to null when cancelled, otherwise to the text
- * entered (an empty string when no `label` asks for text).
- */
-function ask({ title, body = '', label, confirm, danger = false }) {
-  const dialog = $('dialog');
-  $('dialog-title').textContent = title;
-  $('dialog-body').textContent = body;
-  $('dialog-field').hidden = !label;
-  $('dialog-label').textContent = label || '';
-  $('dialog-input').required = Boolean(label);
-  $('dialog-input').value = '';
-  $('dialog-confirm').textContent = confirm;
-  $('dialog-confirm').className = `btn small ${danger ? 'danger' : 'primary'}`;
-  dialog.returnValue = '';
-  dialog.showModal();
-  return new Promise((resolve) => {
-    dialog.addEventListener(
-      'close',
-      () => resolve(dialog.returnValue === 'ok' ? $('dialog-input').value.trim() : null),
-      { once: true },
-    );
-  });
-}
-$('dialog-confirm').value = 'ok';
-$('dialog-cancel').addEventListener('click', () => $('dialog').close(''));
-
-// ---------------------------------------------------------------- API
-
-let signer = null;
-let mePubkey = '';
-
-async function challenge() {
-  const response = await fetch('/admin/api/challenge', { cache: 'no-store' });
-  if (!response.ok) throw new Error('Could not obtain an authorization challenge.');
-  return (await response.json()).challenge;
-}
-
-/** NIP-98 signed request. */
-async function api(path, method = 'GET', body, as = signer) {
-  if (!as) throw new Error('Connect a signer first.');
-  const url = new URL(path, location.origin).href;
-  const payload = body === undefined ? undefined : JSON.stringify(body);
-  const tags = [['u', url], ['method', method]];
-  if (payload !== undefined) {
-    if (!crypto.subtle) throw new Error('This browser only signs requests over HTTPS or on 127.0.0.1.');
-    const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(payload));
-    tags.push(['payload', Array.from(new Uint8Array(digest), (v) => v.toString(16).padStart(2, '0')).join('')]);
-  }
-  if (method !== 'GET') tags.push(['challenge', await challenge()]);
-  const event = await as.signEvent({ kind: 27235, created_at: Math.floor(Date.now() / 1000), tags, content: '' });
-  const headers = { Authorization: `Nostr ${btoa(JSON.stringify(event))}` };
-  if (payload !== undefined) headers['Content-Type'] = 'application/json';
-  const response = await fetch(url, { method, headers, body: payload, cache: 'no-store' });
-  if (!response.ok) {
-    let message = await response.text();
-    try {
-      message = JSON.parse(message).error || message;
-    } catch {
-      // Plain-text error body.
-    }
-    throw new ApiError(response.status, message || response.statusText || `HTTP ${response.status}`);
-  }
-  const type = response.headers.get('content-type') || '';
-  return type.includes('json') ? response.json() : response.blob();
-}
-
-function query(path, params) {
-  const search = new URLSearchParams();
-  for (const [key, value] of Object.entries(params)) if (value) search.set(key, value);
-  return search.size ? `${path}?${search}` : path;
-}
+initDialog();
 
 // ---------------------------------------------------------------- session
 
 const SECTIONS = ['overview', 'blobs', 'reports', 'settings', 'access', 'wallet', 'activity'];
-let bootedAt = null;
 
 function serverStatus(state) {
   $('status-dot').className = `pulse-dot ${state}`;
   $('status-label').textContent = { online: 'ONLINE', reloading: 'RELOADING' }[state] || 'STANDBY';
 }
-function showUptime() {
-  $('status-uptime').textContent = signer && bootedAt ? `up ${duration((Date.now() - bootedAt) / 1000)}` : '';
-}
-setInterval(showUptime, 10_000);
+
+setInterval(() => showUptime(Boolean(getSession())), 10_000);
 
 async function showGate() {
   $('workspace').hidden = true;
@@ -193,7 +59,7 @@ async function showGate() {
   $('identity-box').hidden = true;
   $('auth-gate').hidden = false;
   serverStatus('');
-  showUptime();
+  showUptime(false);
   const response = await fetch('/admin/api/setup', { cache: 'no-store' });
   if (!response.ok) throw new Error('The server did not answer. Reload this page to try again.');
   const setup = await response.json();
@@ -210,10 +76,28 @@ async function showGate() {
   );
 }
 
-async function enter(candidate) {
-  const me = await api('/admin/api/me', 'GET', undefined, candidate);
-  signer = candidate;
-  mePubkey = me.pubkey;
+setOnSessionExpired(showGate);
+
+async function enter(candidate, opened) {
+  const via = candidate instanceof ExtensionSigner ? 'extension' : 'bunker';
+  keepSession({ ...(opened || await api('/admin/api/session', 'POST', undefined, candidate)), via });
+  setSigner(candidate);
+  await openWorkspace();
+}
+
+async function openWorkspace() {
+  let me;
+  try {
+    me = await api('/admin/api/me');
+  } catch (e) {
+    // No longer an administrator.
+    if (e.status === 403) {
+      keepSession(null);
+      await showGate();
+    }
+    throw e;
+  }
+  setPubkey(me.pubkey);
   $('auth-gate').hidden = true;
   $('workspace').hidden = false;
   $('sidebar-nav').hidden = false;
@@ -233,22 +117,12 @@ async function enter(candidate) {
 async function claim(candidate) {
   const token = $('setup-token').value.trim();
   if (!token) throw new Error('Paste the setup token from the server log first.');
-  await api('/admin/api/setup/claim', 'POST', { token }, candidate);
+  const claimed = await api('/admin/api/setup/claim', 'POST', { token }, candidate);
   $('setup-panel').hidden = true;
   $('connect-panel').hidden = false;
-  await enter(candidate);
+  await enter(candidate, claimed.session);
   notice('You are now root administrator of this server.', 'ok');
 }
-
-const bunker = (uri) =>
-  NostrConnectSigner.fromBunkerURI(uri.trim(), {
-    permissions: NostrConnectSigner.buildSigningPermissions([27235, 24242]),
-    onAuth: async (url) => {
-      notice('Your signer asks for approval: ');
-      const safe = originOf(url)?.startsWith('https://');
-      $('notice').append(safe ? h('a', { href: url, target: '_blank', rel: 'noopener noreferrer' }, url) : url);
-    },
-  });
 
 /** Wire a pair of login buttons; `then` receives the connected signer. */
 function loginForm(extensionId, formId, inputId, then) {
@@ -282,8 +156,10 @@ $('disconnect').addEventListener('click', () => run(async () => {
     confirm: 'Discard and disconnect',
     danger: true,
   })) === null) return;
-  signer?.close?.();
-  signer = null;
+  clearSigner();
+  const ended = getSession();
+  keepSession(null);
+  if (ended) await endSession(ended);
   staged.clear();
   forgetView();
   updateStagedBar();
@@ -301,436 +177,40 @@ const currentSection = () => {
 const loaders = { overview, blobs, reports, settings, access, wallet, activity };
 
 async function navigate() {
-  if (!signer) return;
+  if (!getSession()) return;
   const current = currentSection();
   for (const name of SECTIONS) $(name).hidden = name !== current;
   for (const link of document.querySelectorAll('#sidebar-nav a')) {
-    if (link.dataset.section === current) link.setAttribute('aria-current', 'page');
-    else link.removeAttribute('aria-current');
+    if (link.dataset.section === current) {
+      link.setAttribute('aria-current', 'page');
+      link.scrollIntoView({ block: 'nearest', inline: 'center' });
+    } else link.removeAttribute('aria-current');
   }
   await loaders[current]();
 }
+
 /** Go to a section and load it, also when it is already open. */
 async function go(section) {
   if (location.hash === `#${section}`) await navigate();
   else location.hash = section;
 }
+
 window.addEventListener('hashchange', () => run(navigate));
 for (const b of document.querySelectorAll('[data-refresh]')) {
   b.addEventListener('click', () => run(loaders[b.dataset.refresh]));
 }
 
-/** Only the newest request per view may render. */
-const generations = {};
-async function latest(view, request) {
-  const mine = (generations[view] = (generations[view] || 0) + 1);
-  const data = await request;
-  return mine === generations[view] && signer ? data : null;
-}
-
-// ---------------------------------------------------------------- overview
-
-const CATEGORIES = {
-  image: ['Images', 'var(--accent)', 'image/'],
-  video: ['Video', 'var(--sky)', 'video/'],
-  audio: ['Audio', 'var(--mint)', 'audio/'],
-  application: ['Application', 'var(--violet)', 'application/'],
-  text: ['Text', 'var(--amber)', 'text/'],
-  other: ['Other', 'var(--dim)', null],
-};
-
-async function refreshStatus() {
-  const data = await latest('status', api('/admin/api/status'));
-  if (!data) return null;
-  bootedAt = Date.now() - data.uptime_secs * 1000;
-  showUptime();
-  $('nav-blob-count').textContent = count(data.blob_count);
-  $('nav-report-count').textContent = data.outstanding_reports ? count(data.outstanding_reports) : '';
-  return data;
-}
-
-function metric(label, value, sub, used, limit) {
-  const cell = h('div', { class: 'metric-cell' },
-    h('span', { class: 'metric-label' }, label),
-    h('span', { class: 'metric-value' }, value),
-    h('span', { class: 'metric-sub' }, sub));
-  if (limit) {
-    const fill = h('div', { class: 'capacity-fill' });
-    fill.style.width = `${Math.min(100, (used / limit) * 100)}%`;
-    cell.append(h('div', { class: 'capacity-track' }, fill));
-  }
-  return cell;
-}
-
-async function browseMime(prefix) {
-  $('blob-search').reset();
-  $('blob-type').value = prefix;
-  await filterBlobs(true);
-}
-
-async function overview() {
-  const data = await refreshStatus();
-  if (!data) return;
-  const { blob_count: blobCount, total_bytes: totalBytes, max_total_files: maxFiles, max_total_size: maxSize } = data;
-  $('overview-metrics').replaceChildren(
-    metric('Stored data', bytes(totalBytes), maxSize ? `of ${bytes(maxSize)}` : 'no size limit', totalBytes, maxSize),
-    metric('Blobs', count(blobCount), maxFiles ? `of ${count(maxFiles)}` : 'no count limit', blobCount, maxFiles),
-    metric('Open reports', count(data.outstanding_reports), `${count(data.quarantined_count)} files in quarantine`),
-    metric('Blocked hashes', count(data.blocked_count), 'refused on upload and mirror'),
-    metric('Uptime', duration(data.uptime_secs), 'since start or last reload'),
-  );
-
-  const categories = Object.entries(CATEGORIES)
-    .map(([key, [label, color, prefix]]) => ({ label, color, prefix, ...(data.by_category[key] || { count: 0, bytes: 0 }) }))
-    .filter((c) => c.count);
-  $('category-bar').replaceChildren(...categories.map((c) => {
-    const title = `${c.label}: ${bytes(c.bytes)}, ${plural(c.count, 'blob')}`;
-    const segment = h('button', { type: 'button', class: 'stacked-seg', title, 'aria-label': title, disabled: !c.prefix, onclick: () => run(() => browseMime(c.prefix)) });
-    segment.style.background = c.color;
-    segment.style.flexGrow = totalBytes ? c.bytes / totalBytes : 1;
-    return segment;
-  }));
-  $('category-legend').replaceChildren(...categories.map((c) => {
-    const swatch = h('span', { class: 'swatch' });
-    swatch.style.background = c.color;
-    return h('button', { type: 'button', class: 'legend-item', disabled: !c.prefix, onclick: () => run(() => browseMime(c.prefix)) },
-      swatch, c.label, h('span', { class: 'mono muted' }, `${bytes(c.bytes)} · ${count(c.count)}`));
-  }));
-  if (!categories.length) $('category-legend').replaceChildren(h('span', { class: 'muted' }, 'Nothing stored yet. Uploaded and cached blobs appear here.'));
-
-  const largest = Math.max(1, ...data.by_mime_type.map((m) => m.bytes));
-  $('mime-table').replaceChildren(data.by_mime_type.length
-    ? h('table', {},
-      h('thead', {}, h('tr', {}, h('th', {}, 'Type'), h('th', {}, 'Blobs'), h('th', {}, 'Size'))),
-      h('tbody', {}, data.by_mime_type.map((m) => {
-        const fill = h('div', { class: 'mini-bar-fill' });
-        fill.style.width = `${(m.bytes / largest) * 100}%`;
-        return h('tr', {},
-          h('td', {}, h('button', { type: 'button', class: 'hash-btn', onclick: () => run(() => browseMime(m.mime_type)) }, m.mime_type)),
-          h('td', { class: 'mono' }, count(m.count)),
-          h('td', {}, h('div', { class: 'bar-cell' }, h('span', { class: 'mono' }, bytes(m.bytes)), h('div', { class: 'mini-bar' }, fill))));
-      })))
-    : empty('No blobs yet.'));
-
-  const share = ({ count: n, bytes: size }) => `${count(n)} · ${bytes(size)}`;
-  $('distribution-list').replaceChildren(kv([
-    ['Uploads', share(data.by_origin.upload)],
-    ['Upstream cache', share(data.by_origin.upstream_cache)],
-    ['Local disk', share(data.by_backend.local)],
-    ['S3', data.s3 ? `${share(data.by_backend.s3)} · ${data.s3}` : 'not configured'],
-    ['Expiring', plural(data.expiring_count, 'blob')],
-    ['Web of trust', plural(data.wot_trusted_count, 'trusted key')],
-    ['DVM', plural(data.dvm_pubkey_count, 'admitted key')],
-  ]));
-}
-
-// ---------------------------------------------------------------- moderation
-
-const ACTIONS = {
-  quarantine: ['Quarantine', 'Moves the blob out of public reach. It can be restored later.', true],
-  restore: ['Restore', 'Puts a quarantined blob back online.', false],
-  delete: ['Delete', 'Removes the blob from storage. This cannot be undone, and paid retention is not refunded.', true],
-  block: ['Block hash', 'Refuses this hash on upload, mirror and restore. A stored copy is not removed; delete or quarantine it as well.', true],
-  unblock: ['Unblock hash', 'Allows this hash to be stored again.', false],
-  dismiss: ['Dismiss reports', 'Closes the open reports and leaves the blob as it is.', false],
-};
-
-/** Ask for a reason, run one moderation action, then refresh with `done`. */
-async function moderate(action, hash, done, reportIds = []) {
-  const [label, body, danger] = ACTIONS[action];
-  const reason = await ask({ title: `${label}?`, body: `${hash}\n\n${body}`, label: 'Reason (kept in the activity log)', confirm: label, danger });
-  if (reason === null) return;
-  if (!reason) throw new Error('A reason is required.');
-  let result;
-  try {
-    ({ results: [result] } = await api('/admin/api/actions', 'POST', { action, hashes: [hash], reason, report_ids: reportIds }));
-  } catch (e) {
-    if (e instanceof ApiError && e.status < 500) throw e;
-    throw new Error(`The outcome is uncertain. Check the activity log before retrying. ${errorMessage(e)}`);
-  }
-  await done();
-  await refreshStatus();
-  if (result.ok) notice(`${result.message}: ${shortHash(hash)}`, 'ok');
-  else notice(`${label} ${result.status === 'uncertain' ? 'has an uncertain outcome' : 'failed'}: ${result.message}`, 'error');
-}
-const actionButton = (action, hash, done, reportIds, kind = ACTIONS[action][2] ? 'danger' : 'secondary') =>
-  button(ACTIONS[action][0], () => moderate(action, hash, done, reportIds), kind);
-
-// ---------------------------------------------------------------- blobs
-
-const PAGE_SIZE = 50;
-let blobOffset = 0;
-
-const mib = (id) => ($(id).value === '' ? '' : String(Math.round(Number($(id).value) * 1024 ** 2)));
-function blobFilters() {
-  return {
-    search: $('blob-query').value.trim().toLowerCase(),
-    sort: $('blob-sort').value,
-    origin: $('blob-origin').value,
-    moderation: $('blob-moderation').value,
-    mime_type: $('blob-type').value.trim().toLowerCase(),
-    backend: $('blob-backend').value,
-    min_size: mib('blob-min'),
-    max_size: mib('blob-max'),
-  };
-}
-
-async function filterBlobs(open = false) {
-  blobOffset = 0;
-  closeDetail();
-  if (open) await go('blobs');
-  else await blobs();
-}
-
-async function blobs() {
-  const filters = blobFilters();
-  for (const chip of $('mime-chips').children) {
-    const active = chip.dataset.mime === filters.mime_type;
-    chip.classList.toggle('active', active);
-    chip.setAttribute('aria-pressed', active);
-  }
-  const data = await latest('blobs', api(query('/admin/api/blobs', { ...filters, offset: String(blobOffset), limit: PAGE_SIZE })));
-  if (!data) return;
-  // The last page can vanish after a deletion.
-  if (!data.items.length && blobOffset) {
-    blobOffset = Math.max(0, blobOffset - PAGE_SIZE);
-    return blobs();
-  }
-  $('blob-summary').textContent = `${plural(data.total_matched, 'matching blob')}.`;
-  if (data.items.length) {
-    $('blob-data').replaceChildren(h('table', {},
-      h('thead', {}, h('tr', {}, ['Hash', 'Type', 'Size', 'Stored', 'Origin', 'Backend', ''].map((t) => h('th', {}, t)))),
-      h('tbody', {}, data.items.map(({ hash, metadata }) => h('tr', {},
-        h('td', {}, h('button', { type: 'button', class: 'hash-btn', title: hash, onclick: () => run(() => openDetail(hash)) }, shortHash(hash))),
-        h('td', { class: 'mono' }, metadata.mime_type || 'unknown'),
-        h('td', { class: 'mono' }, bytes(metadata.size)),
-        h('td', { class: 'muted', title: dateTime(metadata.created_at) }, age(metadata.created_at)),
-        h('td', {}, metadata.origin === 'Upload' ? pill('upload') : pill('upstream')),
-        h('td', {}, pill(metadata.location.S3 ? 's3' : 'local')),
-        h('td', {}, h('div', { class: 'actions-cell' }, button('Inspect', () => openDetail(hash)), actionButton('quarantine', hash, blobs, [], 'ghost'))))))));
-  } else if (isHash(filters.search)) {
-    // Quarantined or never stored: the index does not know it, moderation does.
-    $('blob-data').replaceChildren(h('div', { class: 'empty-state' },
-      h('p', {}, 'This hash is not in the index. It may be quarantined or was never stored here.'),
-      h('div', { class: 'row' }, ['restore', 'block', 'unblock'].map((a) => actionButton(a, filters.search, blobs)))));
-  } else {
-    $('blob-data').replaceChildren(empty('No blobs match these filters.'));
-  }
-  $('blob-pages').replaceChildren(
-    h('span', { class: 'mono muted small' }, data.items.length ? `${count(blobOffset + 1)}–${count(blobOffset + data.items.length)} of ${count(data.total_matched)}` : ''),
-    h('div', { class: 'row' },
-      blobOffset ? button('Previous', () => { blobOffset = Math.max(0, blobOffset - PAGE_SIZE); return blobs(); }) : null,
-      data.next_offset != null ? button('Next', () => { blobOffset = data.next_offset; return blobs(); }) : null));
-}
-
-/** Upload like any Nostr app would: the server's upload rules apply here too. */
-async function upload(file, as) {
-  if (!crypto.subtle) throw new Error('This browser only uploads over HTTPS or on 127.0.0.1.');
-  const digest = await crypto.subtle.digest('SHA-256', await file.arrayBuffer());
-  const hash = Array.from(new Uint8Array(digest), (v) => v.toString(16).padStart(2, '0')).join('');
-  const type = file.type || 'application/octet-stream';
-  const now = Math.floor(Date.now() / 1000);
-  const event = await as.signEvent({
-    kind: 24242,
-    created_at: now,
-    content: 'Upload file',
-    tags: [['t', 'upload'], ['x', hash], ['expiration', String(now + 600)], ['server', location.hostname]],
-  });
-  const headers = { Authorization: `Nostr ${btoa(JSON.stringify(event))}`, 'X-SHA-256': hash };
-  const check = async (response) => {
-    if (response.ok) return;
-    const reason = response.headers.get('X-Reason') || response.statusText || `HTTP ${response.status}`;
-    throw new ApiError(response.status, response.status === 402
-      ? 'Uploads cost money on this server, also for you. Use a Nostr app that can pay with Cashu, or switch payment for uploads off under Settings, Payments.'
-      : [401, 403].includes(response.status) ? `${reason} You may not be allowed to upload. Check Settings, People.` : reason);
-  };
-  // Ask first: a refusal in the middle of a large upload has no readable reason.
-  await check(await fetch('/upload', { method: 'HEAD', headers: { ...headers, 'X-Content-Type': type, 'X-Content-Length': String(file.size) } }));
-  await check(await fetch('/upload', { method: 'PUT', headers: { ...headers, 'Content-Type': type }, body: file }));
-}
-
-$('upload-button').addEventListener('click', () => $('upload-input').click());
-$('upload-input').addEventListener('change', () => run(async () => {
-  const files = [...$('upload-input').files];
-  // Selecting the same file again has to fire another change event.
-  $('upload-input').value = '';
-  if (!files.length) return;
-  const as = signer;
-  const failed = [];
-  let done = 0;
-  $('upload-button').disabled = true;
-  try {
-    for (const [i, file] of files.entries()) {
-      notice(`Uploading ${files.length > 1 ? `${i + 1} of ${files.length}: ` : ''}${file.name} (${bytes(file.size)})…`);
-      try {
-        await upload(file, as);
-        done += 1;
-      } catch (e) {
-        failed.push(`${file.name}: ${errorMessage(e)}`);
-        // The other files would be refused for the same reason.
-        if ([401, 402, 403].includes(e.status)) break;
-      }
-    }
-  } finally {
-    $('upload-button').disabled = false;
-  }
-  if (signer !== as) return;
-  if (done) {
-    await refreshStatus();
-    if (currentSection() === 'blobs') {
-      blobOffset = 0;
-      await blobs();
-    }
-  }
-  if (failed.length) throw new Error(`${done ? `${plural(done, 'file')} uploaded. ` : ''}Not uploaded: ${failed.join(' ')}`);
-  notice(`${plural(done, 'file')} uploaded.`, 'ok');
-}));
-
-$('blob-search').addEventListener('submit', (e) => {
-  e.preventDefault();
-  run(() => filterBlobs());
-});
-for (const id of ['blob-sort', 'blob-origin', 'blob-moderation', 'blob-backend', 'blob-min', 'blob-max']) {
-  $(id).addEventListener('change', () => run(() => filterBlobs()));
-}
-$('mime-chips').addEventListener('click', (e) => {
-  const chip = e.target.closest('.chip');
-  if (!chip) return;
-  $('blob-type').value = chip.dataset.mime;
-  run(() => filterBlobs());
-});
-
-let previewUrl = null;
-function dropPreview() {
-  if (previewUrl) URL.revokeObjectURL(previewUrl);
-  previewUrl = null;
-}
-function closeDetail() {
-  dropPreview();
-  generations.detail = (generations.detail || 0) + 1;
-  $('blob-detail').hidden = true;
-  $('blob-detail').replaceChildren();
-}
-
-const blobContent = (hash) => api(`/admin/api/blobs/${hash}/preview`);
-
-async function loadPreview(box, hash, mime) {
-  const content = await latest('detail', blobContent(hash));
-  if (!content) return;
-  dropPreview();
-  previewUrl = URL.createObjectURL(new Blob([content], { type: mime }));
-  const kind = mime.split('/')[0];
-  const failed = () => box.replaceChildren(h('span', { class: 'muted' }, 'This browser cannot display the file.'));
-  box.replaceChildren(kind === 'image'
-    ? h('img', { src: previewUrl, alt: 'Blob preview', onerror: failed })
-    : h(kind, { src: previewUrl, controls: true, onerror: failed }));
-}
-
-async function download(hash, extension) {
-  const url = URL.createObjectURL(await blobContent(hash));
-  h('a', { href: url, download: extension ? `${hash}.${extension}` : hash }).click();
-  setTimeout(() => URL.revokeObjectURL(url), 10_000);
-}
-
-async function openDetail(hash) {
-  const data = await latest('detail', api(`/admin/api/blobs/${hash}`));
-  if (!data) return;
-  dropPreview();
-  const { metadata: meta, reports: filed, blocked } = data;
-  const mime = meta.mime_type || '';
-  // Never automatic: the content may be exactly what was reported.
-  const box = h('div', { class: 'preview-box' });
-  box.append(/^(image|video|audio)\//.test(mime)
-    ? button(`Load preview (${bytes(meta.size)})`, () => loadPreview(box, hash, mime))
-    : h('span', { class: 'muted' }, 'No preview for this type.'));
-  const refresh = async () => { closeDetail(); await blobs(); };
-  $('blob-detail').replaceChildren(
-    h('div', { class: 'panel-head' },
-      h('h2', {}, 'Blob details'),
-      h('div', { class: 'row' },
-        blocked ? pill('blocked', 'danger') : null,
-        filed.length ? pill(plural(filed.length, 'report'), 'amber') : null,
-        button('Close', closeDetail, 'ghost'))),
-    h('div', { class: 'detail-grid' },
-      h('div', {},
-        kv([
-          ['SHA-256', hash],
-          ['Type', mime || 'unknown'],
-          ['Size', `${bytes(meta.size)} (${count(meta.size)} bytes)`],
-          ['Stored', dateTime(meta.created_at)],
-          ['Expires', meta.expiration ? dateTime(meta.expiration) : 'no explicit expiration'],
-          ['Origin', meta.origin === 'Upload' ? 'upload' : 'upstream cache'],
-          ['Location', meta.location.S3 ? `S3: ${meta.location.S3.key}` : meta.location.Local],
-        ]),
-        h('div', { class: 'row' },
-          button('Download', () => download(hash, meta.extension)),
-          actionButton('quarantine', hash, refresh),
-          actionButton('delete', hash, refresh),
-          actionButton(blocked ? 'unblock' : 'block', hash, () => openDetail(hash)))),
-      box));
-  $('blob-detail').hidden = false;
-  $('blob-detail').scrollIntoView({ block: 'nearest' });
-}
-
-// ---------------------------------------------------------------- reports
-
-function pager(target, cursor, next, load) {
-  target.replaceChildren(
-    cursor ? button('First page', () => load(null)) : h('span'),
-    next ? button('Next page', () => load(next)) : h('span'));
-}
-
-/** Latest review of one report for one hash decides its state. */
-function reportState(report, hash) {
-  const reviews = (report.reviews || []).filter((r) => r.hash === hash);
-  if (!reviews.length) return ['open', 'amber'];
-  const last = reviews.reduce((a, b) => (b.time > a.time ? b : a));
-  return last.action === 'dismiss' ? ['dismissed', ''] : [last.action, 'mint'];
-}
-
-let reportCursor = null;
-async function reports() {
-  const data = await latest('reports', api(query('/admin/api/reports', { cursor: reportCursor })));
-  if (!data) return;
-  const load = (cursor) => { reportCursor = cursor; return reports(); };
-  $('report-data').replaceChildren(...data.items.map(({ hash, reports: filed }) => {
-    const open = filed.filter((r) => reportState(r, hash)[0] === 'open').map((r) => r.event?.id).filter(Boolean);
-    return h('article', { class: 'item-card' },
-      h('div', { class: 'item-card-head' },
-        h('button', { type: 'button', class: 'hash-btn', title: 'Find in blob browser', onclick: () => run(() => findBlob(hash)) }, hash),
-        open.length ? pill(`${open.length} open`, 'amber') : pill('reviewed', 'mint')),
-      filed.map((report) => {
-        const event = report.event || {};
-        const type = (event.tags || []).find((t) => (t[0] === 'x' || t[0] === 'p') && t[2])?.[2];
-        const [state, kind] = reportState(report, hash);
-        return h('div', {},
-          h('div', { class: 'row' },
-            pill(state, kind),
-            type ? pill(type) : null,
-            h('span', { class: 'mono muted small', title: event.pubkey ? npub(event.pubkey) : '' }, event.pubkey ? shortKey(event.pubkey) : 'unknown reporter'),
-            h('span', { class: 'muted small' }, event.created_at ? dateTime(event.created_at) : '')),
-          event.content ? h('p', {}, event.content) : null,
-          raw('Report record', report));
-      }),
-      h('div', { class: 'row mt' },
-        ['quarantine', 'restore', 'delete', 'block'].map((a) => actionButton(a, hash, reports, open)),
-        open.length ? actionButton('dismiss', hash, reports, open) : null));
-  }));
-  if (!data.items.length) $('report-data').replaceChildren(empty('No reports.'));
-  pager($('report-pages'), reportCursor, data.next_cursor, load);
-}
-
-async function findBlob(hash) {
-  $('blob-search').reset();
-  $('blob-query').value = hash;
-  await filterBlobs(true);
-}
+// Wire cross-view handlers without circular imports.
+setModerationStatusRefresher(refreshStatus);
+setBrowseMimeHandler(browseMime);
+setReportFindBlobHandler(findBlob);
+setActivityFindBlobHandler(findBlob);
+configureBlobs({ go, refreshStatus, currentSection });
+initBlobs();
+initAccess();
+initWallet();
 
 // ---------------------------------------------------------------- settings
-
-/** Units are binary but labelled the way phones and computers label them. */
-const SIZE_UNITS = { MiB: ['MB', 1024 ** 2], GiB: ['GB', 1024 ** 3], TiB: ['TB', 1024 ** 4], KiB: ['KB', 1024], B: ['bytes', 1] };
-const TIME_UNITS = { s: ['seconds', 1], m: ['minutes', 60], h: ['hours', 3600], d: ['days', 86400] };
 
 /**
  * Every setting that can be changed here, in display order per tab.
@@ -819,6 +299,7 @@ let settingsTab = 'basics';
 const staged = new Map();
 /** Choices the stored values cannot express yet, such as "your list" while it is empty. */
 const view = { list: new Set(), custom: new Set(), invalid: new Set(), advanced: new Set(), features: new Map(), checked: false, provider: null, linkedChunk: false };
+
 function forgetView() {
   view.list.clear();
   view.custom.clear();
@@ -829,13 +310,6 @@ function forgetView() {
   view.linkedChunk = false;
 }
 
-function text(value) {
-  if (value == null) return '';
-  return Array.isArray(value) ? value.join(',') : String(value);
-}
-const truthy = (value) => ['true', 'yes', 'y', 't', 'on', '1'].includes(text(value).toLowerCase());
-/** Enum spellings vary: `redirect_and_cache` and `Public` are accepted too. */
-const choice = (value) => text(value).toLowerCase().replaceAll('_', '-');
 const isEditable = (name) => Boolean(config.settings[name]?.editable && config.writable);
 
 /** Value the server will use once everything staged is saved. */
@@ -875,45 +349,16 @@ const usesBucket = () => featureOn('bucket');
 const needsPeople = () => valueOf('report_access') === 'wot' || ['upload_access', 'mirror_access'].some((name) => ['list', 'wot'].includes(accessChoice(name, valueOf(name))));
 const isMissing = (name) => Boolean(SETTINGS[name].required?.()) && !(SETTINGS[name].kind === 'secret' ? hasSecret(name) : valueOf(name) !== '');
 
-function measure(value, units) {
-  const [, digits, unit] = /^(\d+)\s*([a-z]*)$/i.exec(text(value).trim()) || [];
-  if (digits === undefined) return NaN;
-  const known = Object.keys(units).find((u) => u.toLowerCase() === unit.toLowerCase());
-  return known ? digits * units[known][1] : Number(digits) === 0 ? 0 : NaN;
-}
-const unitsOf = (kind) => ({ size: SIZE_UNITS, duration: TIME_UNITS })[kind];
-const amount = (kind, value) => (unitsOf(kind) ? measure(value, unitsOf(kind)) : Number(value));
-/** Split an amount into the largest unit that divides it. */
-function split(kind, value) {
-  const units = unitsOf(kind);
-  const total = amount(kind, value) || 0;
-  const best = Object.entries(units).sort((a, b) => b[1][1] - a[1][1]).find(([, [, factor]]) => total >= factor && total % factor === 0);
-  const unit = best ? best[0] : kind === 'size' ? 'MiB' : 'd';
-  return [total / units[unit][1], unit];
-}
 function readable(name, value) {
   const { kind, zero } = SETTINGS[name];
   const total = amount(kind, value);
   if (Number.isNaN(total)) return text(value);
   if (!total && zero) return zero;
-  if (kind === 'number') return count(total);
+  if (kind === 'number') return Number(total).toLocaleString('en-US');
   const [n, unit] = split(kind, value);
   if (kind === 'duration' && total === 365 * 86400) return '1 year';
   const label = unitsOf(kind)[unit][0];
-  return `${count(n)} ${kind === 'duration' && n === 1 ? label.slice(0, -1) : label}`;
-}
-
-/** Two significant digits: these are examples, not promises. */
-function about(n) {
-  if (n < 1) return 1;
-  const step = 10 ** Math.max(0, Math.floor(Math.log10(n)) - 1);
-  return Math.round(n / step) * step;
-}
-/** A phone photo is about 3 MB, a minute of 1080p phone video about 60 MB. */
-function mediaExample(size, single = false) {
-  const minutes = size / (60 * 1024 ** 2);
-  const video = minutes < 1 ? plural(about(minutes * 60), 'second') : minutes < 120 ? plural(about(minutes), 'minute') : plural(about(minutes / 60), 'hour');
-  return single ? `a phone video of about ${video}` : `about ${count(about(size / (3 * 1024 ** 2)))} photos or ${video} of phone video`;
+  return `${Number(n).toLocaleString('en-US')} ${kind === 'duration' && n === 1 ? label.slice(0, -1) : label}`;
 }
 
 function sameValue(name, a, b) {
@@ -945,11 +390,13 @@ function stage(name, value) {
   }
   updateStagedBar();
 }
+
 /** Same, for controls that change what else is on screen. */
 function pick(name, value) {
   stage(name, value);
   renderSettings();
 }
+
 function useDefault(name) {
   view.custom.delete(name);
   view.invalid.delete(name);
@@ -1027,6 +474,7 @@ function accessChoice(name, value) {
   const mode = choice(value);
   return mode === 'public' && (people().length || view.list.has(name)) ? 'list' : mode;
 }
+
 const accessOptions = () => [
   ['public', 'Everyone', 'Anyone with a Nostr account.', people().length ? 'Not possible while there are people on your list. Remove them first.' : null],
   ['list', 'Only people on your list', 'Good for yourself, family or a team.'],
@@ -1034,6 +482,7 @@ const accessOptions = () => [
   ['dvm', 'Your list and automated services', 'For bots that offer jobs on Nostr (DVMs).'],
   ['off', 'Nobody'],
 ];
+
 function pickAccess(name, id) {
   if (id === 'list') view.list.add(name);
   else view.list.delete(name);
@@ -1063,7 +512,7 @@ function amountPicker(name, disabled) {
     const [n, unit] = unitsOf(kind) ? split(kind, value) : [amount(kind, value), ''];
     const number = h('input', { type: 'number', class: 'mono', min: String(min), step: '1', value: String(n), disabled, 'aria-label': `${label}: number`, 'data-key': `${name}:number` });
     const units = unitsOf(kind) && h('select', { disabled, 'aria-label': `${label}: unit`, 'data-key': `${name}:unit` },
-      Object.entries(unitsOf(kind)).filter(([id]) => id !== 'B' || unit === 'B').map(([id, [text]]) => h('option', { value: id, selected: id === unit }, text)));
+      Object.entries(unitsOf(kind)).filter(([id]) => id !== 'B' || unit === 'B').map(([id, [labelText]]) => h('option', { value: id, selected: id === unit }, labelText)));
     const change = () => {
       const valid = /^\d+$/.test(number.value) && Number(number.value) >= min;
       number.setAttribute('aria-invalid', String(!valid));
@@ -1079,58 +528,16 @@ function amountPicker(name, disabled) {
   return row;
 }
 
-/** Complete what people usually leave out. Throws a readable error. */
-function webAddress(value, schemes = ['https', 'http']) {
-  const full = /^[a-z]+:\/\//i.test(value) ? value : `${schemes[0]}://${value}`;
-  let url;
-  try {
-    url = new URL(full);
-  } catch {
-    throw new Error(`"${value}" is not a valid address.`);
-  }
-  // A bare word is usually a typo; with a scheme it is a host in a local network.
-  if (!schemes.includes(url.protocol.slice(0, -1)) || !(full === value || /[.:]|^localhost$/.test(url.hostname))) throw new Error(`"${value}" is not a valid address. It should look like ${schemes[0]}://example.com.`);
-  return url;
-}
-const ITEMS = {
-  person: {
-    placeholder: 'npub1…',
-    parse(value) {
-      const key = value.replace(/^nostr:/, '');
-      if (isHash(key.toLowerCase())) return npubEncode(key.toLowerCase());
-      try {
-        const { type, data } = decode(key);
-        if (type === 'npub') return key;
-        if (type === 'nprofile') return npubEncode(data.pubkey);
-      } catch {
-        // Reported below.
-      }
-      if (key.startsWith('nsec')) throw new Error('That is a secret key. Never share it. Enter the public key, which starts with npub1.');
-      throw new Error("That is not a valid Nostr public key. It starts with npub1 and can be copied from the person's profile.");
-    },
-    show: (key) => (key === npub(mePubkey) ? `${key.slice(0, 16)}…${key.slice(-6)} (you)` : `${key.slice(0, 16)}…${key.slice(-6)}`),
-  },
-  server: { placeholder: 'https://blossom.example.com', parse: (value) => webAddress(value).origin },
-  website: { placeholder: 'https://app.example.com', parse: (value) => webAddress(value).origin },
-  relay: { placeholder: 'wss://relay.example.com', parse: (value) => webAddress(value, ['wss', 'ws']).href.replace(/\/$/, '') },
-  kind: {
-    placeholder: '5207',
-    parse(value) {
-      if (!/^\d+$/.test(value) || Number(value) > 65535) throw new Error('A job number is a whole number up to 65535.');
-      return String(Number(value));
-    },
-  },
-};
-
 function listEditor(name, disabled) {
   const { item, label } = SETTINGS[name];
   const { placeholder, parse, show = (value) => value } = ITEMS[item];
   const values = lines(valueOf(name));
+  const mePubkey = getPubkey();
   const save = (next) => {
     if (name === 'allowed_npubs' && !next.length) {
       // Stored as "public" plus a list: an empty list would silently admit everyone.
-      for (const access of ['upload_access', 'mirror_access']) {
-        if (isEditable(access) && accessChoice(access, valueOf(access)) === 'list') view.list.add(access);
+      for (const accessKey of ['upload_access', 'mirror_access']) {
+        if (isEditable(accessKey) && accessChoice(accessKey, valueOf(accessKey)) === 'list') view.list.add(accessKey);
       }
     }
     pick(name, [...new Set(next)].join(','));
@@ -1146,7 +553,7 @@ function listEditor(name, disabled) {
   return h('div', { class: 'list-editor' },
     values.length
       ? h('ul', {}, values.map((value) => h('li', {},
-        h('span', { class: 'mono', title: value }, show(value)),
+        h('span', { class: 'mono', title: value }, show(value, mePubkey)),
         disabled ? null : h('button', { type: 'button', class: 'btn small ghost', 'aria-label': `Remove ${value}`, onclick: () => save(values.filter((v) => v !== value)) }, 'Remove'))))
       : h('p', { class: 'muted small' }, 'Nothing added yet.'),
     disabled ? null : h('div', { class: 'adder' }, input, button('Add', add), me ? button('Add myself', () => save([...values, npub(mePubkey)])) : null));
@@ -1159,12 +566,14 @@ const PROVIDERS = {
   own: { label: 'MinIO or Garage', ask: 'Address', placeholder: 'http://192.168.1.10:9000', help: 'The address of your own storage server.', pathStyle: true },
   other: { label: 'Another provider', ask: 'S3 endpoint', placeholder: 'https://s3.example.com', help: 'Look for "S3 endpoint" at your provider.' },
 };
+
 function currentProvider() {
   if (view.provider) return view.provider;
   const endpoint = valueOf('s3_endpoint');
   if (!endpoint) return null;
   return Object.keys(PROVIDERS).find((id) => PROVIDERS[id].match?.test(endpoint)) || (isOn('s3_force_path_style') ? 'own' : 'other');
 }
+
 function providerPicker(name, disabled) {
   const id = currentProvider();
   const provider = PROVIDERS[id];
@@ -1187,21 +596,21 @@ function providerPicker(name, disabled) {
     h('label', { class: 'field' }, provider.ask,
       h('input', { type: 'text', class: 'mono', value: shown, placeholder: provider.placeholder, disabled, autocomplete: 'off', 'data-key': 'provider:value', oninput: (e) => {
         const value = e.target.value.trim();
-        let endpoint = '';
+        let nextEndpoint = '';
         view.invalid.delete(name);
         if (value && provider.build) {
-          if (/^[a-z0-9-]+$/i.test(value)) endpoint = provider.build(value);
+          if (/^[a-z0-9-]+$/i.test(value)) nextEndpoint = provider.build(value);
           else view.invalid.add(name);
         } else if (value) {
           try {
-            endpoint = webAddress(value, provider.pathStyle ? ['http', 'https'] : ['https', 'http']).href.replace(/\/$/, '');
+            nextEndpoint = webAddress(value, provider.pathStyle ? ['http', 'https'] : ['https', 'http']).href.replace(/\/$/, '');
           } catch {
             view.invalid.add(name);
           }
         }
         e.target.setAttribute('aria-invalid', String(view.invalid.has(name)));
         if (view.invalid.has(name)) return updateStagedBar();
-        stage(name, endpoint);
+        stage(name, nextEndpoint);
         if (provider.region) fill('s3_region', value ? provider.region(value) : 'auto');
       } }),
       h('span', { class: 'setting-help' }, provider.help)));
@@ -1222,6 +631,7 @@ function toggleFeature(id, on) {
   if (stored() === on) view.features.delete(id);
   renderSettings();
 }
+
 function featureRow(id) {
   const { label, help, off, note, fields } = FEATURES[id];
   const on = featureOn(id);
@@ -1295,10 +705,28 @@ function settingControl(name, disabled) {
   }
 }
 
-const rowHead = (label, locked, title, required) => h('div', { class: 'setting-title' },
+const rowHead = (label, locked, title, required, by = '') => h('div', { class: 'setting-title' },
   h('h3', { class: 'setting-name', title }, label),
   required ? h('span', { class: 'required' }, 'Required') : null,
-  locked ? h('span', { class: 'pill locked', title: 'This value was set when the server was started and can only be changed there.' }, 'Fixed at startup') : null);
+  locked ? h('span', { class: 'pill locked' }, by ? `Set by ${by}` : 'Set outside') : null);
+
+/** What sets a value from outside: an environment variable or a flag. */
+const outside = () => Object.keys(SETTINGS).filter((name) => config.settings[name]?.set_by.length);
+
+/** One explanation for every locked setting, instead of the same text on each row. */
+function outsideNote() {
+  const names = outside();
+  if (!names.length || !config.writable) return null;
+  const lost = names.filter((name) => {
+    const { managed, saved, default: fallback } = config.settings[name];
+    return SETTINGS[name].kind === 'secret' ? managed == null : text(managed ?? fallback) !== text(saved);
+  });
+  return h('details', { class: 'panel outside', open: view.outside, ontoggle: (e) => { view.outside = e.target.open; } },
+    h('summary', {}, `${plural(names.length, 'setting')} ${names.length === 1 ? 'is' : 'are'} set outside`),
+    h('p', { class: 'setting-help' }, 'To change them here, delete them there (Docker, Coolify, command line) and restart. The values stay the same.',
+      lost.length ? ` Except these, which you have to set again: ${lost.map((name) => SETTINGS[name].label).join(', ')}.` : ''),
+    kv(names.map((name) => [SETTINGS[name].label, config.settings[name].set_by.join(', ')])));
+}
 
 function settingRow(name) {
   const { label, help, kind, hint } = SETTINGS[name];
@@ -1308,7 +736,7 @@ function settingRow(name) {
   const fallback = field.default == null ? '' : ` (${describe(name, field.default)})`;
   return h('div', { class: `setting-row ${kind === 'bool' ? 'inline' : ''}`, 'data-name': name },
     h('div', { class: 'setting-meta' },
-      rowHead(label, !editable, `ALMOND_${name.toUpperCase()}`, SETTINGS[name].required?.()),
+      rowHead(label, !editable, `ALMOND_${name.toUpperCase()}`, SETTINGS[name].required?.(), field.set_by.join(', ')),
       help ? h('p', { class: 'setting-help' }, help) : null),
     settingControl(name, !editable),
     hint ? h('p', { class: 'setting-hint', 'aria-live': 'polite' }) : null,
@@ -1320,15 +748,16 @@ function settingRow(name) {
 // Starting points: one answer sets the handful of values that belong together.
 const GOAL_FIELDS = ['upload_access', 'mirror_access', 'allowed_npubs', 'upload_max_age', 'storage_max_size'];
 const GOALS = {
-  personal: { label: 'My own files', text: 'Only you can upload. Files stay forever.', set: { upload_access: 'public', mirror_access: 'public', upload_max_age: '0', storage_max_size: '0' }, list: () => [npub(mePubkey)],
-    active: () => accessChoice('upload_access', valueOf('upload_access')) === 'list' && people().join() === npub(mePubkey) && !amount('duration', valueOf('upload_max_age')) && !amount('size', valueOf('storage_max_size')) },
-  community: { label: 'Friends and community', text: 'You can upload, and everyone who is well known among the people you follow.', set: { upload_access: 'wot', mirror_access: 'wot' }, list: () => [...new Set([npub(mePubkey), ...people()])],
+  personal: { label: 'My own files', text: 'Only you can upload. Files stay forever.', set: { upload_access: 'public', mirror_access: 'public', upload_max_age: '0', storage_max_size: '0' }, list: () => [npub(getPubkey())],
+    active: () => accessChoice('upload_access', valueOf('upload_access')) === 'list' && people().join() === npub(getPubkey()) && !amount('duration', valueOf('upload_max_age')) && !amount('size', valueOf('storage_max_size')) },
+  community: { label: 'Friends and community', text: 'You can upload, and everyone who is well known among the people you follow.', set: { upload_access: 'wot', mirror_access: 'wot' }, list: () => [...new Set([npub(getPubkey()), ...people()])],
     active: () => valueOf('upload_access') === 'wot' },
   open: { label: 'Open to everyone', text: 'Anyone can upload. Files are deleted after 30 days, and 50 GB is the limit.', set: { upload_access: 'public', mirror_access: 'public', allowed_npubs: '', upload_max_age: '30d', storage_max_size: '50GiB' },
     active: () => accessChoice('upload_access', valueOf('upload_access')) === 'public' && amount('duration', valueOf('upload_max_age')) > 0 },
   relay: { label: 'Speed up other servers', text: 'Nobody uploads here. Almond keeps copies of files from servers you choose.', set: { upload_access: 'off', mirror_access: 'off' }, then: 'others',
     active: () => valueOf('upload_access') === 'off' && usesUpstream() },
 };
+
 function pickGoal(goal) {
   view.list.clear();
   for (const name of GOAL_FIELDS) {
@@ -1350,8 +779,9 @@ function pickGoal(goal) {
   }
   renderSettings();
   if (goal.then) notice('Now add the servers whose files you want to keep copies of.');
-  if (skipped.length) notice(`Not changed, because it was fixed when the server was started: ${skipped.join(', ')}.`);
+  if (skipped.length) notice(`Not changed, because it is set outside this console: ${skipped.join(', ')}.`);
 }
+
 function goalPicker() {
   return h('div', { class: 'panel' },
     h('h2', {}, 'What is this server for?'),
@@ -1387,6 +817,7 @@ function renderSettings() {
       kv(fixed.map((n) => [FIXED[n] || n.replaceAll('_', ' '), text(config.settings[n].saved).replaceAll(',', ', ')]))));
   }
   $('settings-groups').replaceChildren(...[
+    outsideNote(),
     settingsTab === 'basics' ? goalPicker() : null,
     h('div', { class: 'panel setting-list' }, main),
     advanced.length
@@ -1403,6 +834,7 @@ function openTab(tab) {
   settingsTab = tab;
   renderSettings();
 }
+
 function showProblem({ name, tab, message }) {
   if (SETTINGS[name].advanced) view.advanced.add(tab);
   // Text typed but not added lives only in the field, so do not redraw it away.
@@ -1413,6 +845,7 @@ function showProblem({ name, tab, message }) {
   row?.querySelector('input:not([type="radio"]), button')?.focus({ preventScroll: true });
   throw new Error(message);
 }
+
 /** Server messages name command-line flags; use the labels shown here. */
 const plainError = (message) => message.replace(/(?:--[a-z0-9-]+ \/ )?'?(?:--|ALMOND_)([a-z0-9_-]+)(?: <[^>]*>)?'?/gi, (whole, flag) => {
   const known = SETTINGS[flag.toLowerCase().replaceAll('-', '_')];
@@ -1438,6 +871,7 @@ $('settings-tabs').addEventListener('click', (e) => {
   notice();
   openTab(tab.dataset.group);
 });
+
 $('staged-discard').addEventListener('click', () => {
   staged.clear();
   forgetView();
@@ -1578,144 +1012,11 @@ window.addEventListener('beforeunload', (e) => {
   if (staged.size) e.preventDefault();
 });
 
-// ---------------------------------------------------------------- access
+// ---------------------------------------------------------------- boot
 
-let collaboratorRevision = null;
-async function access() {
-  const data = await latest('access', Promise.all([api('/admin/api/collaborators'), api('/admin/api/blocks')]));
-  if (!data) return;
-  const [people, blocked] = data;
-  collaboratorRevision = people.revision;
-  $('roots-list').replaceChildren(...people.roots.map((key) => h('div', { class: 'code-block' }, npub(key))));
-  $('collaborator-keys').value = people.collaborators.join('\n');
-  for (const control of $('collaborators').elements) control.disabled = !people.writable;
-  $('blocks-data').replaceChildren(...blocked.map((block) => h('div', { class: 'item-card' },
-    h('div', { class: 'item-card-head' },
-      h('span', { class: 'mono', title: block._file }, shortHash(block._file)),
-      actionButton('unblock', block._file, access)),
-    block.reason ? h('p', {}, block.reason) : null,
-    h('span', { class: 'muted small' }, `${block.time ? dateTime(block.time) : ''}${block.actor ? ` by ${shortKey(block.actor)}` : ''}`))));
-  if (!blocked.length) $('blocks-data').replaceChildren(empty('No blocked hashes.'));
-}
-
-$('collaborators').addEventListener('submit', (e) => {
-  e.preventDefault();
-  run(async () => {
-    const collaborators = lines($('collaborator-keys').value);
-    if ((await ask({
-      title: 'Replace the collaborator list?',
-      body: `${plural(collaborators.length, 'key')} will have full access to this console. Root administrators stay as they are.`,
-      confirm: 'Save collaborators',
-    })) === null) return;
-    try {
-      await api('/admin/api/collaborators', 'PATCH', { base_revision: collaboratorRevision, collaborators });
-    } catch (error) {
-      if (error.status !== 412) throw error;
-      await access();
-      throw new Error('The configuration changed in the meantime. The current list is shown; edit it again.');
-    }
-    await access();
-    notice('Collaborators saved.', 'ok');
-  });
+run(async () => {
+  const existing = storedSession();
+  if (!existing) return showGate();
+  keepSession(existing);
+  await openWorkspace();
 });
-
-// ---------------------------------------------------------------- wallet
-
-async function wallet() {
-  let data = null;
-  let problem = '';
-  try {
-    data = await latest('wallet', api('/admin/wallet'));
-    if (!data) return;
-  } catch (e) {
-    problem = e.status === 503 || e.status === 404
-      ? 'No wallet is active. Choose what costs money under Settings, Payments to start one.'
-      : errorMessage(e);
-  }
-  $('wallet-controls').hidden = !data;
-  $('wallet-data').replaceChildren(data
-    ? h('div', {},
-      h('div', { class: 'telemetry-grid' },
-        metric('Spendable', `${count(data.balance)} sat`, 'available to withdraw'),
-        metric('Pending', `${count(data.pending)} sat`, 'not settled yet'),
-        metric('Reserved', `${count(data.reserved)} sat`, 'held for open withdrawals')),
-      kv([['Mint', data.mint || 'none']]))
-    : empty(problem));
-}
-
-function showWithdrawal({ token, ...details }) {
-  $('withdrawal-data').hidden = false;
-  $('withdrawal-data').replaceChildren(
-    h('h2', {}, 'Withdrawal'),
-    kv(Object.entries(details).map(([name, value]) => [name.replaceAll('_', ' '), text(value) || 'none'])),
-    token ? h('details', {}, h('summary', {}, 'Reveal ecash token (whoever has it can spend it)'), code(token)) : '');
-}
-
-$('withdraw-form').addEventListener('submit', (e) => {
-  e.preventDefault();
-  run(async () => {
-    const amount = Number($('amount').value);
-    const id = $('request-id').value.trim();
-    if (!Number.isSafeInteger(amount) || amount < 1 || !id) throw new Error('Enter a whole amount and a request ID.');
-    if ((await ask({ title: `Withdraw ${count(amount)} sat?`, body: 'You receive an ecash token. Whoever has it can spend it, so keep it private.', confirm: 'Withdraw' })) === null) return;
-    $('lookup-id').value = id;
-    try {
-      showWithdrawal(await api('/admin/withdraw', 'POST', { amount, request_id: id }));
-    } catch (error) {
-      throw new Error(`The outcome is uncertain. Look up request ${id}, and retry only with the same ID and amount. ${errorMessage(error)}`);
-    }
-    $('request-id').value = crypto.randomUUID();
-    await wallet();
-  });
-});
-$('lookup-form').addEventListener('submit', (e) => {
-  e.preventDefault();
-  run(async () => showWithdrawal(await api(`/admin/withdraw/${encodeURIComponent($('lookup-id').value.trim())}`)));
-});
-$('reclaim').addEventListener('click', () => run(async () => {
-  const id = $('lookup-id').value.trim();
-  if (!id) throw new Error('Enter a withdrawal request ID.');
-  if ((await ask({ title: 'Reclaim this withdrawal?', body: `${id}\n\nThe unspent token goes back into the wallet and stops working.`, confirm: 'Reclaim' })) === null) return;
-  const { amount } = await api(`/admin/withdraw/${encodeURIComponent(id)}/reclaim`, 'POST');
-  $('withdrawal-data').hidden = true;
-  await wallet();
-  notice(`Reclaimed ${count(amount)} sat.`, 'ok');
-}));
-
-// ---------------------------------------------------------------- activity
-
-let activityCursor = null;
-async function activity() {
-  const data = await latest('activity', api(query('/admin/api/activity', { cursor: activityCursor, limit: 100 })));
-  if (!data) return;
-  const load = (cursor) => { activityCursor = cursor; return activity(); };
-  const kinds = { completed: 'mint', failed: 'danger', uncertain: 'amber' };
-  // The server pages by record id, so only the page itself is in time order.
-  const items = data.items.toSorted((a, b) => b.time - a.time);
-  $('activity-data').replaceChildren(...items.map((item) => h('article', { class: 'item-card' },
-    h('div', { class: 'item-card-head' },
-      h('div', { class: 'row' }, h('strong', {}, item.action), pill(item.outcome.status, kinds[item.outcome.status])),
-      h('span', { class: 'muted small' }, dateTime(item.time))),
-    h('button', { type: 'button', class: 'hash-btn', title: 'Find in blob browser', onclick: () => run(() => findBlob(item.hash)) }, item.hash),
-    h('p', {}, item.reason),
-    h('p', { class: 'muted small' }, `By ${shortKey(item.actor)}${item.outcome.message ? `. ${item.outcome.message}` : ''}${item.outcome.reason ? `. Observed: ${item.outcome.reason}` : ''}`),
-    item.outcome.status === 'uncertain' ? button('Record what happened', () => reconcile(item)) : null)));
-  if (!items.length) $('activity-data').replaceChildren(empty('No administrative actions yet.'));
-  pager($('activity-pages'), activityCursor, data.next_cursor, load);
-}
-
-async function reconcile(item) {
-  const reason = await ask({
-    title: 'Record what happened',
-    body: `The server stopped before it could note the result of "${item.action}" for ${item.hash}. Check the blob first. This only adds a note; it does not repeat the action.`,
-    label: 'What did you find?',
-    confirm: 'Save note',
-  });
-  if (reason === null) return;
-  if (!reason) throw new Error('Describe what you found.');
-  await api(`/admin/api/activity/${encodeURIComponent(item.id)}/reconcile`, 'POST', { reason });
-  await activity();
-  notice('Note saved.', 'ok');
-}
-
-run(showGate);

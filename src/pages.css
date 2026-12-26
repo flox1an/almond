@@ -7,8 +7,8 @@
         --line-strong: #2e3743;
         --fg: #eef1f4;
         --muted: #8c98a6;
-        --accent: #e86a82;
-        --accent-hover: #f08297;
+        --accent: #ff3d68;
+        --accent-hover: #ff6f8e;
       }
       * { box-sizing: border-box; }
       [hidden] { display: none !important; }

@@ -18,7 +18,7 @@ use std::{
     path::{Path, PathBuf},
     sync::{
         atomic::{AtomicBool, Ordering},
-        Arc, OnceLock,
+        Arc, LazyLock, OnceLock,
     },
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
@@ -29,6 +29,8 @@ static PROCESS_ENV: OnceLock<Env> = OnceLock::new();
 static DOTENV_ENV: OnceLock<Env> = OnceLock::new();
 static EXTERNAL_ENV: OnceLock<Env> = OnceLock::new();
 static MANAGED_KEYS: OnceLock<BTreeSet<String>> = OnceLock::new();
+/// `ALMOND_*` names whose value came from a deprecated pre-0.5 variable.
+static TRANSLATED: OnceLock<BTreeSet<String>> = OnceLock::new();
 
 fn env_snapshot() -> Env {
     std::env::vars().filter(|(_, v)| !v.is_empty()).collect()
@@ -49,6 +51,31 @@ pub(crate) fn capture_dotenv() {
 }
 pub(crate) fn capture_external() {
     let _ = EXTERNAL_ENV.set(env_snapshot());
+}
+
+pub(crate) fn capture_translated(names: BTreeSet<String>) {
+    let _ = TRANSLATED.set(names);
+}
+
+/// Default of a packaged build, such as the Docker image. Unlike `ALMOND_<NAME>`
+/// it ranks below `config.json` and therefore does not lock the setting.
+fn image_default(name: &str) -> Option<String> {
+    std::env::var(format!("ALMOND_DEFAULT_{}", name.to_ascii_uppercase()))
+        .ok()
+        .filter(|v| !v.is_empty())
+}
+
+/// Hand image defaults to clap for every setting nothing else has set.
+/// Runs last, so they never count as set by the deployment.
+pub(crate) fn install_image_defaults() {
+    for (name, _) in schema() {
+        let key = field_name(&name);
+        if let Some(value) = image_default(&name) {
+            if std::env::var_os(&key).is_none() {
+                std::env::set_var(key, value);
+            }
+        }
+    }
 }
 
 fn cli_values() -> Env {
@@ -97,6 +124,15 @@ fn field_name(name: &str) -> String {
     format!("ALMOND_{}", name.to_ascii_uppercase())
 }
 
+/// `FEATURE_PAID_*=false` turns payments off but has no `ALMOND_CASHU_PAID`
+/// value to translate to. It still has to win over a saved price.
+fn payments_off(name: &str) -> bool {
+    let key = field_name(name);
+    name == "cashu_paid"
+        && EXTERNAL_ENV.get().is_some_and(|m| !m.contains_key(&key))
+        && !crate::config::legacy_names_in_use(&key).is_empty()
+}
+
 fn source(name: &str) -> &'static str {
     let key = field_name(name);
     if cli_values().contains_key(name) {
@@ -105,11 +141,45 @@ fn source(name: &str) -> &'static str {
         "environment"
     } else if DOTENV_ENV.get().is_some_and(|m| m.contains_key(&key)) {
         "dotenv"
-    } else if EXTERNAL_ENV.get().is_some_and(|m| m.contains_key(&key)) {
+    } else if EXTERNAL_ENV.get().is_some_and(|m| m.contains_key(&key)) || payments_off(name) {
         "environment"
     } else {
         "default"
     }
+}
+
+/// Every flag and variable that sets `name` from outside, as the operator wrote
+/// it. All of them have to go before the managed value takes over.
+fn set_by(name: &str) -> Vec<String> {
+    if source(name) == "default" {
+        return Vec::new();
+    }
+    let key = field_name(name);
+    let mut found = Vec::new();
+    if cli_values().contains_key(name) {
+        found.push(format!("--{}", name.replace('_', "-")));
+    }
+    let outside = |names: &OnceLock<Env>| names.get().is_some_and(|m| m.contains_key(&key));
+    if outside(&EXTERNAL_ENV) && !TRANSLATED.get().is_some_and(|names| names.contains(&key)) {
+        found.push(key.clone());
+    }
+    let legacy = crate::config::legacy_names_in_use(&key);
+    found.extend(legacy.into_iter().map(ToOwned::to_owned));
+    found
+}
+
+/// Whether the copy of an outside value could keep the server from starting
+/// once the variables are gone: HTTPS needs certificate paths, and those are
+/// never stored in the managed file.
+fn needs_outside_paths(name: &str, resolved: &BTreeMap<String, Value>) -> bool {
+    name == "tls_enabled"
+        && ["tls_cert", "tls_key"]
+            .iter()
+            .any(|path| source(path) != "default")
+        && !resolved
+            .get("tls_self_signed")
+            .and_then(|v| scalar(v).ok())
+            .is_some_and(|v| !v.is_empty() && !is_false_boolish(&v))
 }
 
 /// Source label for the effective configuration report (`--print-config`).
@@ -159,12 +229,13 @@ fn schema() -> Vec<(String, Option<String>)> {
             if matches!(long, "check-config" | "print-config") {
                 return None;
             }
-            Some((
-                long.replace('-', "_"),
+            let name = long.replace('-', "_");
+            let default = image_default(&name).or_else(|| {
                 arg.get_default_values()
                     .first()
-                    .map(|s| s.to_string_lossy().into_owned()),
-            ))
+                    .map(|s| s.to_string_lossy().into_owned())
+            });
+            Some((name, default))
         })
         .collect()
 }
@@ -194,7 +265,11 @@ fn resolved_values(managed: &BTreeMap<String, Value>) -> BTreeMap<String, Value>
                 .cloned()
                 .or_else(|| external.and_then(|e| e.get(&field_name(&name)).cloned()))
                 .map(Value::String)
-                .or_else(|| managed.get(&name).cloned())
+                .or_else(|| {
+                    // An empty value means "default", as it does for clap.
+                    let kept = managed.get(&name).filter(|_| !payments_off(&name))?;
+                    (default.is_none() || kept != "").then(|| kept.clone())
+                })
                 .or_else(|| default.map(Value::String))
                 .unwrap_or(Value::Null);
             (name, value)
@@ -331,7 +406,25 @@ pub(crate) fn install_managed() -> Result<(), crate::ConfigError> {
         return Ok(());
     };
     let (doc, _) = read_managed(Some(&path)).map_err(|message| crate::ConfigError { message })?;
-    validate_settings(&doc.settings).map_err(|message| crate::ConfigError { message })?;
+    validate_settings(&doc.settings).map_err(|message| {
+        let saved: Vec<&str> = doc
+            .settings
+            .keys()
+            .filter(|name| source(name) == "default")
+            .map(String::as_str)
+            .collect();
+        crate::ConfigError {
+            message: if saved.is_empty() {
+                message
+            } else {
+                format!(
+                    "{message}\nThese settings come from {}: {}",
+                    path.display(),
+                    saved.join(", ")
+                )
+            },
+        }
+    })?;
     let mut installed = BTreeSet::new();
     for (name, value) in doc.settings {
         if source(&name) == "default" {
@@ -461,6 +554,50 @@ impl AdminState {
         let (mut doc, _) = read_managed(Some(path))?;
         doc.settings.clone_from(&self.running_managed);
         save(path, &doc).map(|_| ())
+    }
+
+    /// Copy every setting given from outside (flags, environment, dotenv) into
+    /// the managed file. Outside values keep winning; the copy takes over once
+    /// the operator removes them there. Returns the names that were updated.
+    ///
+    /// Call only after a successful start: a value the server cannot start with
+    /// must stay removable from outside.
+    ///
+    /// # Errors
+    ///
+    /// When the managed file cannot be read or written.
+    pub async fn adopt_deployment_settings(&self) -> Result<Vec<String>, String> {
+        let (Some(path), Some(external)) = (self.path.as_deref(), EXTERNAL_ENV.get()) else {
+            return Ok(Vec::new());
+        };
+        let cli = cli_values();
+        let _guard = self.writes.lock().await;
+        let (mut doc, _) = read_managed(Some(path))?;
+        let resolved = resolved_values(&doc.settings);
+        let mut adopted = Vec::new();
+        if !cli.contains_key("cashu_paid")
+            && payments_off("cashu_paid")
+            && doc.settings.remove("cashu_paid").is_some()
+        {
+            adopted.push("cashu_paid".to_owned());
+        }
+        for (name, _) in schema() {
+            let value = cli
+                .get(&name)
+                .or_else(|| external.get(&field_name(&name)))
+                .filter(|_| !infrastructure(&name) && !needs_outside_paths(&name, &resolved));
+            let Some(value) = value else { continue };
+            let known = doc.settings.get(&name).map(scalar).transpose()?;
+            if known.as_ref() != Some(value) {
+                doc.settings
+                    .insert(name.clone(), Value::String(value.clone()));
+                adopted.push(name);
+            }
+        }
+        if !adopted.is_empty() {
+            save(path, &doc)?;
+        }
+        Ok(adopted)
     }
 
     /// Effective managed config path, if enabled.
@@ -632,11 +769,91 @@ async fn verify_nip98(
     Ok((event.pubkey, bytes))
 }
 
+/// How long one signed login lets the console read without further signatures.
+const SESSION_SECS: u64 = 8 * 60 * 60;
+
+/// Hashed session token -> administrator and expiry (Unix seconds). Process-wide
+/// on purpose: saving settings rebuilds `AdminState`, and that must not sign
+/// administrators out.
+static SESSIONS: LazyLock<std::sync::Mutex<HashMap<String, (PublicKey, u64)>>> =
+    LazyLock::new(Default::default);
+
+fn unix_now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs()
+}
+
+fn sessions() -> std::sync::MutexGuard<'static, HashMap<String, (PublicKey, u64)>> {
+    SESSIONS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+fn session_key(token: &str) -> String {
+    hex::encode(Sha256::digest(token.as_bytes()))
+}
+
+fn open_session(pubkey: PublicKey) -> Value {
+    let now = unix_now();
+    let expires_at = now + SESSION_SECS;
+    let token = format!(
+        "{}{}",
+        uuid::Uuid::new_v4().simple(),
+        uuid::Uuid::new_v4().simple()
+    );
+    let mut sessions = sessions();
+    sessions.retain(|_, (_, expiry)| *expiry > now);
+    sessions.insert(session_key(&token), (pubkey, expires_at));
+    json!({"token": token, "expires_at": expires_at})
+}
+
+fn bearer(headers: &axum::http::HeaderMap) -> Option<&str> {
+    headers
+        .get(header::AUTHORIZATION)?
+        .to_str()
+        .ok()?
+        .strip_prefix("Bearer ")
+}
+
+/// A session only reads. Changes need their own signature, and so does looking
+/// up a withdrawal, because the answer contains spendable ecash.
+fn session_may(method: &Method, path: &str) -> bool {
+    match *method {
+        Method::GET | Method::HEAD => !path.starts_with("/admin/withdraw"),
+        Method::DELETE => path == "/admin/api/session",
+        _ => false,
+    }
+}
+
+pub async fn create_session(Extension(pubkey): Extension<PublicKey>) -> Json<Value> {
+    Json(open_session(pubkey))
+}
+
+pub async fn end_session(headers: axum::http::HeaderMap) -> StatusCode {
+    if let Some(token) = bearer(&headers) {
+        sessions().remove(&session_key(token));
+    }
+    StatusCode::NO_CONTENT
+}
+
 pub async fn admin_auth(State(state): State<AppState>, req: Request<Body>, next: Next) -> Response {
     let (mut parts, body) = req.into_parts();
-    let (pubkey, bytes) = match verify_nip98(&state, &parts, body).await {
-        Ok(v) => v,
-        Err(resp) => return resp,
+    let (pubkey, bytes) = if let Some(token) = bearer(&parts.headers) {
+        if !session_may(&parts.method, parts.uri.path()) {
+            return error(StatusCode::UNAUTHORIZED, "This request must be signed");
+        }
+        let known = sessions().get(&session_key(token)).copied();
+        match known {
+            Some((pubkey, expiry)) if expiry > unix_now() => (pubkey, bytes::Bytes::new()),
+            _ => return error(StatusCode::UNAUTHORIZED, "Session expired"),
+        }
+    } else {
+        match verify_nip98(&state, &parts, body).await {
+            Ok(v) => v,
+            Err(resp) => return resp,
+        }
     };
     let is_deployment_root = state.admin.roots.contains(&pubkey);
     let is_claimed_root = state.admin.claimed_roots.read().await.contains(&pubkey);
@@ -713,7 +930,11 @@ pub async fn claim_setup(State(state): State<AppState>, req: Request<Body>) -> R
     *token_guard = None;
     (
         [(header::CACHE_CONTROL, "no-store")],
-        Json(json!({"pubkey": pubkey.to_string(), "claimed": true})),
+        Json(json!({
+            "pubkey": pubkey.to_string(),
+            "claimed": true,
+            "session": open_session(pubkey),
+        })),
     )
         .into_response()
 }
@@ -849,6 +1070,7 @@ pub async fn settings(State(state): State<AppState>) -> Response {
                 "saved_source": saved_source,
                 "managed": managed.map(redact),
                 "default": default,
+                "set_by": if embedded { Vec::new() } else { set_by(&name) },
                 "editable": state.admin.path.is_some() && !infrastructure(&name) && src == "default",
                 "reason": if infrastructure(&name) {
                     Some("deployment-owned")

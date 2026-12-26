@@ -27,6 +27,43 @@ fn is_internal_path(path: &str) -> bool {
     path.starts_with("/admin/") || matches!(path, "/metrics" | "/_metrics" | "/_wot" | "/_upstream")
 }
 
+/// Stored files share their origin with the admin console, so one that a browser
+/// runs as a page must not reach the console's session. The sandbox gives it an
+/// origin of its own; its scripts still work. Uploaders choose the content type
+/// and browsers guess unknown ones, so only plain media is exempt.
+pub async fn isolate_documents(request: Request<Body>, next: Next) -> Response {
+    let mut response = next.run(request).await;
+    if response.status() == StatusCode::NOT_MODIFIED {
+        return response; // The browser keeps the headers it has.
+    }
+    let inert = response
+        .headers()
+        .get(header::CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .map(str::to_ascii_lowercase)
+        .is_some_and(|mime| {
+            // Browsers may use the last type of a list.
+            !mime.contains("xml")
+                && !mime.contains(',')
+                && (mime == "application/pdf"
+                    || ["image/", "video/", "audio/"]
+                        .iter()
+                        .any(|kind| mime.starts_with(kind)))
+        });
+    if inert {
+        response.headers_mut().insert(
+            header::X_CONTENT_TYPE_OPTIONS,
+            HeaderValue::from_static("nosniff"),
+        );
+    } else {
+        response.headers_mut().append(
+            header::CONTENT_SECURITY_POLICY,
+            HeaderValue::from_static("sandbox allow-scripts allow-forms allow-popups"),
+        );
+    }
+    response
+}
+
 fn allowed_origin<'a>(
     state: &AppState,
     origin: Option<&'a HeaderValue>,

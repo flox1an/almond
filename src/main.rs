@@ -126,6 +126,15 @@ async fn run(mut cfg: Config) {
         };
         last_good = Some((cfg.clone(), Arc::clone(&state.admin)));
 
+        match state.admin.adopt_deployment_settings().await {
+            Ok(names) if !names.is_empty() => info!(
+                "💾 Copied to config.json, used once they are no longer set outside: {}",
+                names.join(", ")
+            ),
+            Ok(_) => {}
+            Err(error) => warn!("⚠️ Could not copy settings to config.json: {error}"),
+        }
+
         state.admin.enable_auto_reload();
         if let Some(token) = state.admin.setup_token().await {
             let admin_url = format!("{}/admin/", state.public_url.trim_end_matches('/'));

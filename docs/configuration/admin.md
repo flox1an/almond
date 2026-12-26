@@ -3,7 +3,11 @@
 The standalone server has a web console at `/admin/`: storage statistics, a blob
 browser, report review, settings and the Cashu wallet. Sign in with a Nostr key,
 either through a browser extension (NIP-07) or a remote signer (NIP-46). There
-are no passwords, and every request is signed (NIP-98).
+are no passwords. You sign once to sign in and once for every change (NIP-98).
+
+Signing in lasts 8 hours in the current browser tab, also across page reloads and
+reloads of the settings; a restart of the process ends it. It only allows reading:
+changes, uploads and access to ecash tokens always need their own signature.
 
 ::: warning Enabled by default
 If no administrator is configured, Almond logs a setup token at every start until
@@ -54,16 +58,33 @@ is missing, it returns to the previous ones and restores them in `config.json`. 
 log contains the reason.
 
 Command-line flags, environment variables and the dotenv file take precedence over
-`config.json`. Settings defined there are shown as read-only. These can never be
+`config.json`. Settings defined there are shown as read-only, with the name of
+the variable or flag that sets them.
+
+At every start Almond copies these values, **including S3 keys and the metrics
+token**, to `config.json`. To manage a setting in the console from then on, delete
+the variable where you set it (Docker, Coolify, systemd) and restart. The value
+stays the same and becomes editable. If the console lists several names for a
+setting, delete all of them.
+
+- This also applies to flags: `almond --upload-access public` keeps uploads public
+  the next time you start without the flag. Use *Back to the default* in the console,
+  remove the entry from `config.json`, or set `ALMOND_MANAGED_CONFIG=none` to avoid
+  the copy.
+- `ALMOND_TLS_ENABLED` is not copied if you also set certificate paths, unless
+  certificates are self-signed. The paths cannot be stored in `config.json`, and
+  Almond could not start without them.
+
+These can never be
 changed in the browser: `ALMOND_ADMIN_ENABLED`, `ALMOND_ADMIN_NPUBS`,
 `ALMOND_BIND_ADDR`, `ALMOND_CASHU_WALLET_PATH`, `ALMOND_CONFIG`,
 `ALMOND_MANAGED_CONFIG`, `ALMOND_SERVE_FILES_MANIFEST_DIR`,
 `ALMOND_SERVE_FILES_PATH`, `ALMOND_STORAGE_PATH`, `ALMOND_TLS_CERT` and
 `ALMOND_TLS_KEY`.
 
-The Docker image sets `ALMOND_PUBLIC_URL` (`http://localhost:3000`),
-`ALMOND_STORAGE_MAX_FILES` and `ALMOND_CLEANUP_INTERVAL` as environment variables, so
-these are read-only in a container; change them with `-e`.
+The Docker image has its own defaults for the public URL (`http://localhost:3000`),
+the number of files (1,000,000) and the cleanup interval (60 seconds). You can change
+them in the console or with `-e`.
 
 ## config.json
 
